@@ -58,15 +58,45 @@ export async function getSummary(req: DashboardAuthRequest, res: Response): Prom
         where: { merchantId },
         _count: { id: true },
         orderBy: { _count: { id: 'desc' } },
-        take: 6,
       }),
     ]);
 
-    const visitorCountries = visitorCountriesRaw.map((v) => ({
-      country: v.country,
-      countryCode: v.countryCode,
-      count: v._count.id,
-    }));
+    const regionNames =
+      typeof Intl !== 'undefined' && typeof Intl.DisplayNames === 'function'
+        ? new Intl.DisplayNames(['en'], { type: 'region' })
+        : null;
+
+    const countryBuckets = new Map<string, { country: string; countryCode: string; count: number }>();
+    for (const v of visitorCountriesRaw) {
+      const code = (v.countryCode || '').trim().toUpperCase();
+      const rawCountry = (v.country || '').trim();
+      const key = code || rawCountry.toUpperCase() || 'UNKNOWN';
+      let displayCountry = rawCountry;
+      if (code && regionNames) {
+        try {
+          displayCountry = regionNames.of(code) || rawCountry || code;
+        } catch {
+          displayCountry = rawCountry || code;
+        }
+      }
+      const existing = countryBuckets.get(key);
+      if (existing) {
+        existing.count += v._count.id;
+        if (displayCountry.length > existing.country.length) {
+          existing.country = displayCountry;
+        }
+      } else {
+        countryBuckets.set(key, {
+          country: displayCountry || code || 'Unknown',
+          countryCode: code || v.countryCode || 'XX',
+          count: v._count.id,
+        });
+      }
+    }
+
+    const visitorCountries = Array.from(countryBuckets.values())
+      .sort((a, b) => b.count - a.count)
+      .slice(0, 6);
 
     const rolloverCredits = dbUser?.rolloverCredits || 0;
     const extraCredits = dbUser?.extraCredits || 0;
