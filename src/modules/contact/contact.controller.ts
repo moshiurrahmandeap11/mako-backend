@@ -6,23 +6,43 @@ export async function submitContactInquiry(req: Request, res: Response): Promise
   try {
     const { name, email, subject, message } = req.body;
 
-    if (!name || !email || !message) {
+    if (
+      typeof name !== 'string' ||
+      typeof email !== 'string' ||
+      typeof message !== 'string' ||
+      (subject !== undefined && typeof subject !== 'string')
+    ) {
+      res.status(400).json({ error: 'Name, email, and message must be valid strings.' });
+      return;
+    }
+
+    const cleanName = name.trim();
+    const cleanEmail = email.trim().toLowerCase();
+    const cleanSubject = subject ? subject.trim() : 'General Inquiry';
+    const cleanMessage = message.trim();
+
+    if (!cleanName || !cleanEmail || !cleanMessage) {
       res.status(400).json({ error: 'Name, email, and message are required fields.' });
       return;
     }
 
+    if (cleanName.length > 120 || cleanEmail.length > 254 || cleanSubject.length > 200 || cleanMessage.length < 5 || cleanMessage.length > 5000) {
+      res.status(400).json({ error: 'One or more fields exceed allowed length limits (message must be 5–5000 characters).' });
+      return;
+    }
+
     const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-    if (!emailRegex.test(email)) {
+    if (!emailRegex.test(cleanEmail)) {
       res.status(400).json({ error: 'Please provide a valid email address.' });
       return;
     }
 
     const inquiry = await (prisma as any).contactInquiry.create({
       data: {
-        name: String(name).trim(),
-        email: String(email).trim().toLowerCase(),
-        subject: subject ? String(subject).trim() : 'General Inquiry',
-        message: String(message).trim(),
+        name: cleanName,
+        email: cleanEmail,
+        subject: cleanSubject || 'General Inquiry',
+        message: cleanMessage,
         status: 'NEW',
       },
     });
