@@ -2,6 +2,7 @@ import { fromNodeHeaders } from "better-auth/node";
 import { NextFunction, Request, Response } from "express";
 import { auth } from "../config/auth";
 import { prisma } from "../config/db";
+import { getRedisClient } from "../config/redis";
 import { logger } from "../utils/logger";
 
 export interface DashboardAuthRequest extends Request {
@@ -21,8 +22,12 @@ const userMetaCache = new Map<
 const CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes
 
 export function clearPlanTierCache(userId?: string) {
+  const redis = getRedisClient();
   if (userId) {
     userMetaCache.delete(userId);
+    if (redis) {
+      redis.del(`auth:meta:${userId}`).catch(() => {});
+    }
   } else {
     userMetaCache.clear();
   }
@@ -53,25 +58,59 @@ export async function authenticateDashboard(
       planTier = cached.tier;
       role = cached.role;
     } else {
-      const dbUser = await prisma.user.findUnique({
-        where: { id: userId },
-        select: { planTier: true, role: true, email: true },
-      });
-      if (!dbUser) {
-        res.status(401).json({ error: "Unauthorized. User account not found." });
-        return;
+      const redis = getRedisClient();
+      let redisHit = false;
+      if (redis) {
+        try {
+          const raw = await redis.get(`auth:meta:${userId}`);
+          if (raw) {
+            const parsed = JSON.parse(raw);
+            if (parsed?.tier && parsed?.role) {
+              planTier = parsed.tier;
+              role = parsed.role;
+              redisHit = true;
+              userMetaCache.set(userId, {
+                tier: planTier,
+                role,
+                expires: now + CACHE_TTL_MS,
+              });
+            }
+          }
+        } catch {}
       }
-      planTier = dbUser.planTier || "FREE";
-      role = dbUser.role || "MERCHANT";
 
-      // Cleanup to prevent memory leaks over time
-      if (userMetaCache.size > 1000) userMetaCache.clear();
+      if (!redisHit) {
+        const dbUser = await prisma.user.findUnique({
+          where: { id: userId },
+          select: { planTier: true, role: true, email: true },
+        });
+        if (!dbUser) {
+          res.status(401).json({ error: "Unauthorized. User account not found." });
+          return;
+        }
+        planTier = dbUser.planTier || "FREE";
+        role = dbUser.role || "MERCHANT";
 
-      userMetaCache.set(userId, {
-        tier: planTier,
-        role,
-        expires: now + CACHE_TTL_MS,
-      });
+        // Cleanup to prevent memory leaks over time
+        if (userMetaCache.size > 1000) userMetaCache.clear();
+
+        userMetaCache.set(userId, {
+          tier: planTier,
+          role,
+          expires: now + CACHE_TTL_MS,
+        });
+
+        if (redis) {
+          redis
+            .set(
+              `auth:meta:${userId}`,
+              JSON.stringify({ tier: planTier, role }),
+              "EX",
+              300,
+            )
+            .catch(() => {});
+        }
+      }
     }
 
     req.merchant = {
