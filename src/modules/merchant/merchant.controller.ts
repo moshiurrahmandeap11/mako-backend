@@ -1,148 +1,34 @@
-import bcrypt from "bcrypt";
 import { Request, Response } from "express";
-import jwt from "jsonwebtoken";
 import { prisma } from "../../config/db";
-import { env } from "../../config/env";
 import { getPlanConfig } from "../../config/pricing";
 import { DashboardAuthRequest } from "../../middleware/authenticateDashboard";
+import { isSafeUrl } from "../../services/scraper.service";
 import { normalizeDomain } from "../../utils/domain";
 import { logger } from "../../utils/logger";
 
+function isDomainWhitelisted(hostname: string, allowedDomains: string[]): boolean {
+  const reqDomain = normalizeDomain(hostname);
+  if (!reqDomain) return false;
+  return allowedDomains.some((rawDomain) => {
+    const cleanDomain = normalizeDomain(rawDomain);
+    if (!cleanDomain) return false;
+    if (cleanDomain === "*") return true;
+    if (cleanDomain === reqDomain) return true;
+    const rootDomain = cleanDomain.replace(/^\*\./, "");
+    return reqDomain === rootDomain || reqDomain.endsWith(`.${rootDomain}`);
+  });
+}
+
 export async function register(req: Request, res: Response): Promise<void> {
-  try {
-    const { name, email, password } = req.body;
-
-    if (!name || !email || !password) {
-      res
-        .status(400)
-        .json({ error: "Name, email, and password are required." });
-      return;
-    }
-
-    const existingMerchant = await prisma.user.findUnique({ where: { email } });
-    if (existingMerchant) {
-      res
-        .status(409)
-        .json({ error: "A merchant account with this email already exists." });
-      return;
-    }
-
-    const passwordHash = await bcrypt.hash(password, 10);
-
-    const merchant = await prisma.user.create({
-      data: {
-        name,
-        email,
-        passwordHash,
-        allowedDomains: [],
-        widgetConfig: {
-          create: {
-            primaryColor: "#111111",
-            greetingMessage: "Hi! How can I help you shop today?",
-            botName: "AI Assistant",
-            position: "bottom-right",
-            addToCartEnabled: true,
-          },
-        },
-      },
-      include: {
-        widgetConfig: true,
-      },
-    });
-
-    const token = jwt.sign(
-      { merchantId: merchant.id, email: merchant.email },
-      env.JWT_SECRET,
-      { expiresIn: "7d" },
-    );
-
-    res.cookie("token", token, {
-      httpOnly: true,
-      secure: env.NODE_ENV === "production",
-      sameSite: env.NODE_ENV === "production" ? "none" : "lax",
-      maxAge: 7 * 24 * 60 * 60 * 1000,
-    });
-
-    res.status(201).json({
-      message: "Registration successful",
-      token,
-      merchant: {
-        id: merchant.id,
-        name: merchant.name,
-        email: merchant.email,
-        allowedDomains: merchant.allowedDomains,
-        planTier: merchant.planTier,
-        widgetConfig: merchant.widgetConfig,
-      },
-    });
-  } catch (error) {
-    logger.error("Merchant Registration Error:", error);
-    res.status(500).json({ error: "Failed to register merchant account." });
-  }
+  res.status(410).json({
+    error: "Legacy registration is deprecated. Please sign up via Better Auth at /api/auth.",
+  });
 }
 
 export async function login(req: Request, res: Response): Promise<void> {
-  try {
-    const { email, password } = req.body;
-
-    if (!email || !password) {
-      res.status(400).json({ error: "Email and password are required." });
-      return;
-    }
-
-    const merchant = await prisma.user.findUnique({
-      where: { email },
-      include: { widgetConfig: true },
-    });
-
-    if (!merchant) {
-      res.status(401).json({ error: "Invalid email or password." });
-      return;
-    }
-
-    if (!merchant.passwordHash) {
-      res.status(401).json({
-        error:
-          "This account is set up with social authentication. Please log in with Google or GitHub.",
-      });
-      return;
-    }
-
-    const isMatch = await bcrypt.compare(password, merchant.passwordHash);
-    if (!isMatch) {
-      res.status(401).json({ error: "Invalid email or password." });
-      return;
-    }
-
-    const token = jwt.sign(
-      { merchantId: merchant.id, email: merchant.email },
-      env.JWT_SECRET,
-      { expiresIn: "7d" },
-    );
-
-    res.cookie("token", token, {
-      httpOnly: true,
-      secure: env.NODE_ENV === "production",
-      sameSite: env.NODE_ENV === "production" ? "none" : "lax",
-      maxAge: 7 * 24 * 60 * 60 * 1000,
-    });
-
-    res.json({
-      message: "Login successful",
-      token,
-      merchant: {
-        id: merchant.id,
-        name: merchant.name,
-        email: merchant.email,
-        allowedDomains: merchant.allowedDomains,
-        planTier: merchant.planTier,
-        widgetConfig: merchant.widgetConfig,
-      },
-    });
-  } catch (error) {
-    logger.error("Merchant Login Error:", error);
-    res.status(500).json({ error: "Failed to authenticate merchant." });
-  }
+  res.status(410).json({
+    error: "Legacy login is deprecated. Please sign in via Better Auth at /api/auth.",
+  });
 }
 
 export async function me(
@@ -175,12 +61,22 @@ export async function me(
 
     const domainStatuses = await Promise.all(
       (merchant.allowedDomains || []).map(async (domain) => {
-        const chunkCount = await prisma.knowledgeChunk.count({
-          where: {
-            merchantId: merchant.id,
-            url: { contains: domain },
-          },
-        });
+        const cleanDomain = normalizeDomain(domain);
+        const chunkCount = cleanDomain
+          ? await prisma.knowledgeChunk.count({
+              where: {
+                merchantId: merchant.id,
+                OR: [
+                  { url: { equals: `https://${cleanDomain}` } },
+                  { url: { startsWith: `https://${cleanDomain}/` } },
+                  { url: { startsWith: `https://${cleanDomain}:` } },
+                  { url: { equals: `http://${cleanDomain}` } },
+                  { url: { startsWith: `http://${cleanDomain}/` } },
+                  { url: { startsWith: `http://${cleanDomain}:` } },
+                ],
+              },
+            })
+          : 0;
         return {
           domain,
           status: chunkCount > 0 ? "scraped" : "pending",
@@ -277,18 +173,46 @@ export async function scrapeUrl(
     const merchantId = req.merchant?.id!;
     const { url } = req.body;
 
-    if (!url) {
+    if (!url || typeof url !== "string") {
       res.status(400).json({ error: "Target URL is required." });
+      return;
+    }
+
+    let parsedUrl: URL;
+    try {
+      const normalizedInput = /^https?:\/\//i.test(url.trim())
+        ? url.trim()
+        : `https://${url.trim()}`;
+      parsedUrl = new URL(normalizedInput);
+    } catch {
+      res.status(400).json({ error: "Invalid target URL." });
+      return;
+    }
+
+    if (!isSafeUrl(parsedUrl)) {
+      res.status(400).json({ error: "Target URL is not permitted." });
+      return;
+    }
+
+    const dbMerchant = await prisma.user.findUnique({
+      where: { id: merchantId },
+      select: { allowedDomains: true },
+    });
+    const allowedDomains = dbMerchant?.allowedDomains || [];
+    if (!isDomainWhitelisted(parsedUrl.hostname, allowedDomains)) {
+      res.status(403).json({
+        error: "Target URL domain is not in your whitelisted allowedDomains.",
+      });
       return;
     }
 
     const { triggerBackgroundCrawl } =
       await import("../../services/scraper.service");
-    const result = triggerBackgroundCrawl(url, merchantId);
+    const result = triggerBackgroundCrawl(parsedUrl.toString(), merchantId);
 
     res.status(202).json({
       message: result.message || "Background scrape initiated successfully!",
-      url,
+      url: parsedUrl.toString(),
       status: "in_progress",
     });
   } catch (error: any) {
@@ -307,18 +231,49 @@ export async function rescrapeDomain(
     const merchantId = req.merchant?.id!;
     const { domain } = req.body;
 
-    if (!domain) {
+    if (!domain || typeof domain !== "string") {
       res.status(400).json({ error: "Domain name is required." });
+      return;
+    }
+
+    const cleanDomain = normalizeDomain(domain);
+    if (!cleanDomain) {
+      res.status(400).json({ error: "Invalid domain name." });
+      return;
+    }
+
+    let parsedUrl: URL;
+    try {
+      parsedUrl = new URL(`https://${cleanDomain}`);
+    } catch {
+      res.status(400).json({ error: "Invalid domain name." });
+      return;
+    }
+
+    if (!isSafeUrl(parsedUrl)) {
+      res.status(400).json({ error: "Target domain is not permitted." });
+      return;
+    }
+
+    const dbMerchant = await prisma.user.findUnique({
+      where: { id: merchantId },
+      select: { allowedDomains: true },
+    });
+    const allowedDomains = dbMerchant?.allowedDomains || [];
+    if (!isDomainWhitelisted(cleanDomain, allowedDomains)) {
+      res.status(403).json({
+        error: "Domain is not in your whitelisted allowedDomains.",
+      });
       return;
     }
 
     const { triggerBackgroundCrawl } =
       await import("../../services/scraper.service");
-    triggerBackgroundCrawl(domain, merchantId);
+    triggerBackgroundCrawl(cleanDomain, merchantId);
 
     res.json({
-      message: `Background re-scrape initiated for ${domain}`,
-      domain,
+      message: `Background re-scrape initiated for ${cleanDomain}`,
+      domain: cleanDomain,
     });
   } catch (error: any) {
     logger.error("Rescrape Domain Error:", error);
