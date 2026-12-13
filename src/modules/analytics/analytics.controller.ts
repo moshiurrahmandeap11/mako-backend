@@ -2,7 +2,7 @@ import { Response } from 'express';
 import { prisma } from '../../config/db';
 import { logger } from '../../utils/logger';
 import { DashboardAuthRequest } from '../../middleware/authenticateDashboard';
-import { getPlanConfig, getBillingPeriodStart, CREDITS_PER_MESSAGE } from '../../config/pricing';
+import { getPlanConfig, getBillingPeriodStart, isUnlimitedCredits, CREDITS_PER_MESSAGE } from '../../config/pricing';
 
 export async function getSummary(req: DashboardAuthRequest, res: Response): Promise<void> {
   try {
@@ -70,10 +70,9 @@ export async function getSummary(req: DashboardAuthRequest, res: Response): Prom
 
     const rolloverCredits = dbUser?.rolloverCredits || 0;
     const extraCredits = dbUser?.extraCredits || 0;
-    const totalAllowedCredits =
-      plan.monthlyCredits === Infinity
-        ? 999999999
-        : plan.monthlyCredits + rolloverCredits + extraCredits;
+    const totalAllowedCredits = isUnlimitedCredits(plan.monthlyCredits)
+      ? 999999999
+      : plan.monthlyCredits + rolloverCredits + extraCredits;
     const creditsUsedThisCycle = (cycleStart ? currentCycleMessages : totalMessages) * CREDITS_PER_MESSAGE;
     const creditsRemaining = Math.max(0, totalAllowedCredits - creditsUsedThisCycle);
 
@@ -108,8 +107,10 @@ export async function getSummary(req: DashboardAuthRequest, res: Response): Prom
 export async function listConversations(req: DashboardAuthRequest, res: Response): Promise<void> {
   try {
     const merchantId = req.merchant?.id!;
-    const page = parseInt(req.query.page as string || '1', 10);
-    const limit = parseInt(req.query.limit as string || '15', 10);
+    const rawPage = parseInt((req.query.page as string) || '1', 10);
+    const rawLimit = parseInt((req.query.limit as string) || '15', 10);
+    const page = Number.isFinite(rawPage) && rawPage >= 1 ? rawPage : 1;
+    const limit = Number.isFinite(rawLimit) ? Math.min(Math.max(rawLimit, 1), 100) : 15;
     const skip = (page - 1) * limit;
 
     const [conversations, total] = await Promise.all([
@@ -184,11 +185,6 @@ export async function exportConversationPdf(req: DashboardAuthRequest, res: Resp
 
     const PDFDocument = require('pdfkit');
     const doc = new PDFDocument({ margin: 40, size: 'A4' });
-
-    const reqOrigin = req.headers.origin || '*';
-    res.setHeader('Access-Control-Allow-Origin', reqOrigin);
-    res.setHeader('Access-Control-Allow-Credentials', 'true');
-    res.setHeader('Access-Control-Expose-Headers', 'Content-Disposition');
 
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader(
