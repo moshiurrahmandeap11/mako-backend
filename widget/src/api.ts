@@ -12,6 +12,8 @@ export interface WidgetConfig {
   hideBranding?: boolean;
   eventBridgeEnabled?: boolean;
   botAvatarUrl?: string;
+  launcherPromptText?: string;
+  showLauncherPrompt?: boolean;
 }
 
 export interface ProductOption {
@@ -69,6 +71,10 @@ export class WidgetAPI {
   constructor(baseUrl: string, apiKey: string) {
     this.baseUrl = baseUrl.replace(/\/$/, "");
     this.apiKey = apiKey;
+  }
+
+  public getApiKey(): string {
+    return this.apiKey;
   }
 
   private async fetch<T>(path: string, options: RequestInit = {}): Promise<T> {

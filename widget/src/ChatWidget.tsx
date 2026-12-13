@@ -435,7 +435,32 @@ export function ChatWidget({ api }: ChatWidgetProps) {
     addToCartEnabled: true,
     hideBranding: false,
     eventBridgeEnabled: false,
+    launcherPromptText: "Ask with AI",
+    showLauncherPrompt: true,
   });
+  const [launcherPromptDismissed, setLauncherPromptDismissed] = useState<boolean>(
+    () => {
+      if (typeof window === "undefined") return false;
+      try {
+        return (
+          localStorage.getItem(
+            `labto_launcher_prompt_dismissed_${api.getApiKey()}`,
+          ) === "true"
+        );
+      } catch {
+        return false;
+      }
+    },
+  );
+  const dismissLauncherPrompt = () => {
+    setLauncherPromptDismissed(true);
+    try {
+      localStorage.setItem(
+        `labto_launcher_prompt_dismissed_${api.getApiKey()}`,
+        "true",
+      );
+    } catch {}
+  };
   const isLeft = config.position === "bottom-left";
   const canAddToCart = Boolean(
     config.addToCartEnabled || config.eventBridgeEnabled,
@@ -540,6 +565,7 @@ export function ChatWidget({ api }: ChatWidgetProps) {
   }, [isOpen, isMobile]);
 
   const handleOpen = () => {
+    dismissLauncherPrompt();
     try {
       sessionStorage.setItem("labto_widget_open", "true");
     } catch {}
@@ -1093,6 +1119,10 @@ export function ChatWidget({ api }: ChatWidgetProps) {
         @keyframes mbot-spin {
           0% { transform: rotate(0deg); }
           100% { transform: rotate(360deg); }
+        }
+        @keyframes mbot-prompt-float {
+          0%, 100% { transform: translateY(0px); }
+          50% { transform: translateY(-4px); }
         }
         @keyframes mbot-user-send {
           0% {
@@ -2442,6 +2472,57 @@ export function ChatWidget({ api }: ChatWidgetProps) {
           )}
         </div>
       )}
+
+      {/* First-Visit Floating Launcher Prompt ("Ask with AI") */}
+      {!isOpen &&
+        !launcherPromptDismissed &&
+        config.showLauncherPrompt !== false &&
+        Boolean((config.launcherPromptText ?? "Ask with AI").trim()) && (
+          <button
+            type="button"
+            onClick={handleOpen}
+            aria-label={config.launcherPromptText || "Ask with AI"}
+            style={{
+              position: "absolute",
+              bottom: "10px",
+              right: isLeft ? "auto" : "72px",
+              left: isLeft ? "72px" : "auto",
+              backgroundColor: "#ffffff",
+              color: "#0f172a",
+              border: "1px solid rgba(15, 23, 42, 0.1)",
+              borderRadius: "9999px",
+              padding: "9px 14px",
+              fontSize: "13px",
+              fontWeight: "600",
+              lineHeight: "1.2",
+              whiteSpace: "nowrap",
+              display: "inline-flex",
+              alignItems: "center",
+              gap: "8px",
+              boxShadow:
+                "0 10px 25px -5px rgba(15, 23, 42, 0.14), 0 4px 10px -4px rgba(15, 23, 42, 0.08)",
+              cursor: "pointer",
+              animation: "mbot-prompt-float 2.6s ease-in-out infinite",
+              transform:
+                launcherOffset.x !== 0 || launcherOffset.y !== 0
+                  ? `translate3d(${launcherOffset.x}px, ${launcherOffset.y}px, 0)`
+                  : undefined,
+            }}
+          >
+            <span
+              style={{
+                width: "8px",
+                height: "8px",
+                borderRadius: "50%",
+                backgroundColor:
+                  config.launcherBgColor || primaryColor || "#1DBF73",
+                boxShadow: `0 0 8px ${config.launcherBgColor || primaryColor || "#1DBF73"}`,
+                flexShrink: 0,
+              }}
+            />
+            <span>{(config.launcherPromptText ?? "Ask with AI").trim()}</span>
+          </button>
+        )}
 
       {/* Floating Circular Launcher FAB (Always visible, morphs to Down Arrow when open) */}
       <button
