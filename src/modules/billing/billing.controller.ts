@@ -645,37 +645,52 @@ export async function getInvoices(
 
     const merchant = await prisma.user.findUnique({
       where: { id: merchantId },
+      select: { id: true, stripeCustomerId: true },
     });
 
-    if (!merchant) {
+    if (!merchant || !polar) {
       res.json({ invoices: [] });
       return;
     }
 
-    // Return invoices list
-    res.json({
-      invoices: [
-        {
-          id: merchant.stripeSubscriptionId || "sub_active",
-          number: `INV-${merchant.planTier}-2026`,
-          amount:
-            merchant.planTier === "PRO"
-              ? "5.00"
-              : merchant.planTier === "STARTER"
-                ? "2.00"
-                : "0.00",
-          currency: "USD",
-          status: merchant.subscriptionStatus === "active" ? "paid" : "open",
-          dateFormatted: new Date().toLocaleDateString(),
-          pdf: "",
-        },
-      ],
-    });
+    let orders: any[] = [];
+    try {
+      const pageIter = await polar.orders.list({
+        externalCustomerId: merchant.id,
+        limit: 20,
+      });
+      orders = pageIter.result?.items || [];
+    } catch {}
+
+    if (orders.length === 0 && merchant.stripeCustomerId) {
+      try {
+        const pageIter = await polar.orders.list({
+          customerId: merchant.stripeCustomerId,
+          limit: 20,
+        });
+        orders = pageIter.result?.items || [];
+      } catch {}
+    }
+
+    const invoices = orders.map((order) => ({
+      id: order.id,
+      number:
+        order.invoiceNumber ||
+        order.receiptNumber ||
+        `ORD-${String(order.id).slice(0, 8).toUpperCase()}`,
+      amount: ((Number(order.totalAmount) || 0) / 100).toFixed(2),
+      currency: String(order.currency || "USD").toUpperCase(),
+      status: order.paid ? "paid" : String(order.status || "open"),
+      dateFormatted: order.createdAt
+        ? new Date(order.createdAt).toLocaleDateString()
+        : "N/A",
+      pdf: `/api/billing/invoices/${order.id}/download`,
+    }));
+
+    res.json({ invoices });
   } catch (error: any) {
-    logger.error("Error fetching invoices:", error);
-    res
-      .status(500)
-      .json({ error: error.message || "Failed to load invoices." });
+    logger.error("Error fetching Polar invoices:", error);
+    res.status(500).json({ error: "Failed to load invoices." });
   }
 }
 
@@ -683,10 +698,59 @@ export async function downloadInvoice(
   req: DashboardAuthRequest,
   res: Response,
 ): Promise<void> {
-  res
-    .status(200)
-    .json({
-      message:
-        "Invoices can be downloaded directly from your Polar customer portal.",
+  try {
+    const merchantId = req.merchant?.id!;
+    const invoiceId = String(req.params.invoiceId || "").trim();
+
+    if (!invoiceId || !polar) {
+      res.status(400).json({ error: "Invalid invoice request." });
+      return;
+    }
+
+    const merchant = await prisma.user.findUnique({
+      where: { id: merchantId },
+      select: { id: true, stripeCustomerId: true },
     });
+
+    if (!merchant) {
+      res.status(401).json({ error: "Unauthorized." });
+      return;
+    }
+
+    const order = await polar.orders.get({ id: invoiceId });
+    const ownsOrder =
+      order.customer?.externalId === merchant.id ||
+      (merchant.stripeCustomerId &&
+        order.customerId === merchant.stripeCustomerId);
+
+    if (!ownsOrder) {
+      res.status(403).json({ error: "Forbidden." });
+      return;
+    }
+
+    if (!order.isInvoiceGenerated) {
+      await polar.orders.generateInvoice({ id: invoiceId }).catch(() => {});
+    }
+
+    let downloadUrl = "";
+    try {
+      const inv = await polar.orders.invoice({ id: invoiceId });
+      downloadUrl = inv?.url || "";
+    } catch {
+      const receipt = await polar.orders
+        .receipt({ id: invoiceId })
+        .catch(() => undefined);
+      downloadUrl = receipt?.url || "";
+    }
+
+    if (!downloadUrl) {
+      res.status(404).json({ error: "Invoice PDF is not available yet." });
+      return;
+    }
+
+    res.json({ url: downloadUrl });
+  } catch (error: any) {
+    logger.error("Error downloading Polar invoice:", error);
+    res.status(500).json({ error: "Failed to download invoice." });
+  }
 }
