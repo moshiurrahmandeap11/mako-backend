@@ -34,7 +34,6 @@ export async function getWidgetConfigPublic(
   try {
     const merchantId = req.merchant?.id!;
     const planTier = req.merchant?.planTier || "FREE";
-    const isFree = planTier === "FREE";
 
     let config = await prisma.widgetConfig.findUnique({
       where: { merchantId },
@@ -144,10 +143,11 @@ export async function chat(
 
           sendEvent("token", { token: `⚠️ ${customMessage}` });
           sendEvent("done", {
-            text: `⚠️ ${customMessage}`,
-            suggestedQuestions: [],
+            sessionId: effectiveSessionId,
+            reply: `⚠️ ${customMessage}`,
             products: [],
             cartAction: null,
+            thoughts: [],
           });
           res.end();
           return;
@@ -176,7 +176,7 @@ export async function chat(
       } catch (streamErr: any) {
         logger.error("Stream processing error:", streamErr);
         sendEvent("error", {
-          error: streamErr?.message || "Stream processing failed",
+          error: "Stream processing failed. Please try again.",
         });
         res.end();
       }
@@ -197,10 +197,11 @@ export async function chat(
           "Labto AI is currently undergoing scheduled platform maintenance. AI chat responses are temporarily paused. Please check back shortly.";
 
         res.json({
-          text: `⚠️ ${customMessage}`,
-          suggestedQuestions: [],
+          sessionId: effectiveSessionId,
+          reply: `⚠️ ${customMessage}`,
           products: [],
           cartAction: null,
+          thoughts: [],
         });
         return;
       }
