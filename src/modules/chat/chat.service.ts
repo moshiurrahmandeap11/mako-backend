@@ -418,7 +418,9 @@ export async function processChatMessage(
   }
 
   // FAST PATH 3: Instant High-Speed FAQ Cache Hit
-  const cached = !imageUrl ? getCachedResponse(merchantId, userMessage) : null;
+  const cached = !imageUrl
+    ? await getCachedResponse(merchantId, userMessage)
+    : null;
   if (cached) {
     await prisma.message.create({
       data: {
@@ -680,7 +682,9 @@ export async function processChatMessageStream(
   }
 
   // Fast-path 3: Cached Response
-  const cached = !imageUrl ? getCachedResponse(merchantId, userMessage) : null;
+  const cached = !imageUrl
+    ? await getCachedResponse(merchantId, userMessage)
+    : null;
   if (cached) {
     onThought("Retrieved verified instant response");
     onToken(cached.reply);

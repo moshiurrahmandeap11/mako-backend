@@ -1,5 +1,7 @@
+import { getRedisClient } from "../../../config/redis";
+
 /**
- * High-Speed In-Memory Cache for frequent queries & FAQs (1-hour TTL)
+ * High-Speed Redis + In-Memory Cache for frequent queries & FAQs (1-hour TTL)
  */
 
 interface CachedResponse {
@@ -12,12 +14,13 @@ interface CachedResponse {
 
 const queryResponseCache = new Map<string, CachedResponse>();
 const CACHE_TTL_MS = 60 * 60 * 1000; // 1 hour
+const CACHE_TTL_SECONDS = 3600;
 const MAX_CACHE_ENTRIES = 500;
 
-export function getCachedResponse(
+export async function getCachedResponse(
   merchantId: string,
   userMessage: string,
-): CachedResponse | null {
+): Promise<CachedResponse | null> {
   const normalizedQuery = (userMessage || "")
     .trim()
     .toLowerCase()
@@ -25,6 +28,17 @@ export function getCachedResponse(
   if (!normalizedQuery) return null;
 
   const cacheKey = `${merchantId}:${normalizedQuery}`;
+
+  const redis = getRedisClient();
+  if (redis) {
+    try {
+      const raw = await redis.get(`chat:cache:${cacheKey}`);
+      if (raw) {
+        return JSON.parse(raw) as CachedResponse;
+      }
+    } catch {}
+  }
+
   const cached = queryResponseCache.get(cacheKey);
 
   if (!cached) return null;
@@ -69,7 +83,7 @@ export function setCachedResponse(
     }
   }
 
-  queryResponseCache.set(cacheKey, {
+  const entry: CachedResponse = {
     merchantId,
     reply,
     thoughts: thoughts.slice(0, 2),
@@ -86,7 +100,22 @@ export function setCachedResponse(
       variants: p.variants,
     })),
     timestamp: now,
-  });
+  };
+
+  queryResponseCache.set(cacheKey, entry);
+
+  const redis = getRedisClient();
+  if (redis) {
+    const fullKey = `chat:cache:${cacheKey}`;
+    const merchantSetKey = `chat:cache:keys:${merchantId}`;
+    redis
+      .multi()
+      .set(fullKey, JSON.stringify(entry), "EX", CACHE_TTL_SECONDS)
+      .sadd(merchantSetKey, fullKey)
+      .expire(merchantSetKey, CACHE_TTL_SECONDS)
+      .exec()
+      .catch(() => {});
+  }
 }
 
 export function invalidateMerchantCache(merchantId: string): void {
@@ -96,5 +125,19 @@ export function invalidateMerchantCache(merchantId: string): void {
     if (entry.merchantId === merchantId || key.startsWith(prefix)) {
       queryResponseCache.delete(key);
     }
+  }
+
+  const redis = getRedisClient();
+  if (redis) {
+    const merchantSetKey = `chat:cache:keys:${merchantId}`;
+    redis
+      .smembers(merchantSetKey)
+      .then((keys) => {
+        if (keys.length > 0) {
+          return redis.del(...keys, merchantSetKey);
+        }
+        return redis.del(merchantSetKey);
+      })
+      .catch(() => {});
   }
 }
