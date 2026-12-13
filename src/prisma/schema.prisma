@@ -110,8 +110,10 @@ model WidgetConfig {
   botName          String   @default("AI Assistant")
   position         String   @default("bottom-right")
   addToCartEnabled Boolean  @default(true)
-  suggestionChips  Json?
-  botAvatarUrl     String?
+  suggestionChips     Json?
+  botAvatarUrl        String?
+  launcherPromptText  String   @default("Ask with AI")
+  showLauncherPrompt  Boolean  @default(true)
 }
 
 model Conversation {
