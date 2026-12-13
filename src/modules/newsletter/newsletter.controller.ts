@@ -24,10 +24,26 @@ export async function subscribeNewsletter(
 
     const cleanEmail = email.trim().toLowerCase();
     const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-    if (!emailRegex.test(cleanEmail)) {
+    if (cleanEmail.length > 254 || !emailRegex.test(cleanEmail)) {
       res.status(400).json({
         success: false,
         error: "Please provide a valid email address.",
+      });
+      return;
+    }
+
+    if (name !== undefined && typeof name !== "string") {
+      res.status(400).json({
+        success: false,
+        error: "Name must be a string.",
+      });
+      return;
+    }
+
+    if (source !== undefined && typeof source !== "string") {
+      res.status(400).json({
+        success: false,
+        error: "Source must be a string.",
       });
       return;
     }
@@ -54,17 +70,27 @@ export async function subscribeNewsletter(
       return;
     }
 
-    // Upsert subscriber in database
-    const subscriber = await (prisma as any).newsletterSubscriber.upsert({
-      where: { email: cleanEmail },
-      create: {
+    if (existing && existing.status === "UNSUBSCRIBED") {
+      logger.info(
+        `[Newsletter] Blocked silent re-subscribe attempt for unsubscribed email: ${cleanEmail}`,
+      );
+      res.status(409).json({
+        success: false,
+        error:
+          "This email address has previously unsubscribed. Please contact support to re-subscribe.",
+      });
+      return;
+    }
+
+    const cleanSource = source ? source.trim().slice(0, 100) : "website";
+    const cleanName = name ? name.trim().slice(0, 120) : undefined;
+
+    // Create subscriber in database
+    const subscriber = await (prisma as any).newsletterSubscriber.create({
+      data: {
         email: cleanEmail,
-        source: source ? String(source).trim().slice(0, 100) : "website",
+        source: cleanSource || "website",
         status: "SUBSCRIBED",
-      },
-      update: {
-        status: "SUBSCRIBED",
-        source: source ? String(source).trim().slice(0, 100) : undefined,
       },
     });
 
@@ -75,7 +101,7 @@ export async function subscribeNewsletter(
     // Asynchronously dispatch welcome / confirmation email without blocking API response
     sendNewsletterWelcomeEmail({
       to: cleanEmail,
-      name: name ? String(name).trim() : undefined,
+      name: cleanName,
     }).catch((emailErr) => {
       logger.error(
         `[Newsletter] Failed to dispatch welcome email to ${cleanEmail}:`,
