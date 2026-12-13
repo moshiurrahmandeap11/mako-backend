@@ -189,15 +189,3 @@ export async function parseCartActionFromReply(
 
   return { cleanedReply: finalReply, cartAction, product };
 }
-
-/**
- * Fallback stub for legacy calls if any.
- * All action decisions are natively driven by the AI's structured tags in parseCartActionFromReply.
- */
-export async function smartExtractCartAction(
-  _finalReply: string,
-  _userMessage: string,
-  _merchantId: string,
-): Promise<{ cartAction: any | null; product?: any }> {
-  return { cartAction: null };
-}
