@@ -3,6 +3,8 @@ import { prisma } from '../../config/db';
 import { DashboardAuthRequest } from '../../middleware/authenticateDashboard';
 import { logger } from '../../utils/logger';
 
+const VALID_SUBSCRIBER_STATUSES = ['SUBSCRIBED', 'UNSUBSCRIBED'];
+
 /**
  * GET /api/admin/subscribers
  * Supports backend pagination (?page=1&limit=20), email search (?search=foo),
@@ -26,6 +28,10 @@ export async function getAdminSubscribers(req: DashboardAuthRequest, res: Respon
     }
 
     if (status !== 'ALL') {
+      if (!VALID_SUBSCRIBER_STATUSES.includes(status)) {
+        res.status(400).json({ success: false, error: 'Invalid status filter. Must be ALL, SUBSCRIBED, or UNSUBSCRIBED.' });
+        return;
+      }
       where.status = status;
     }
 
@@ -89,8 +95,7 @@ export async function toggleSubscriberStatus(req: DashboardAuthRequest, res: Res
     const { subscriberId } = req.params;
     const { status } = req.body;
 
-    const validStatuses = ['SUBSCRIBED', 'UNSUBSCRIBED'];
-    if (!validStatuses.includes(status)) {
+    if (!VALID_SUBSCRIBER_STATUSES.includes(status)) {
       res.status(400).json({ success: false, error: 'Status must be SUBSCRIBED or UNSUBSCRIBED.' });
       return;
     }
@@ -101,7 +106,11 @@ export async function toggleSubscriberStatus(req: DashboardAuthRequest, res: Res
     });
 
     res.json({ success: true, subscriber: updated });
-  } catch (error) {
+  } catch (error: any) {
+    if (error?.code === 'P2025') {
+      res.status(404).json({ success: false, error: 'Subscriber not found.' });
+      return;
+    }
     logger.error('Admin toggleSubscriberStatus error:', error);
     res.status(500).json({ success: false, error: 'Failed to update subscriber status.' });
   }
@@ -118,7 +127,11 @@ export async function deleteSubscriber(req: DashboardAuthRequest, res: Response)
       where: { id: subscriberId },
     });
     res.json({ success: true, message: 'Subscriber deleted successfully.' });
-  } catch (error) {
+  } catch (error: any) {
+    if (error?.code === 'P2025') {
+      res.status(404).json({ success: false, error: 'Subscriber not found.' });
+      return;
+    }
     logger.error('Admin deleteSubscriber error:', error);
     res.status(500).json({ success: false, error: 'Failed to delete subscriber.' });
   }
