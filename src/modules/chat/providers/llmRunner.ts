@@ -9,29 +9,53 @@ export interface LlmExecutionResult {
   retrievedProducts: any[];
 }
 
+type ProviderName = "openrouter" | "gemini" | "groq" | "claude";
+
+const DEFAULT_PROVIDER_ORDER: ProviderName[] = [
+  "openrouter",
+  "gemini",
+  "groq",
+  "claude",
+];
+
+function getProviderOrder(preferredProvider?: string): ProviderName[] {
+  const normalized = (preferredProvider || "").trim().toLowerCase();
+  const mapped: ProviderName | undefined =
+    normalized === "anthropic"
+      ? "claude"
+      : DEFAULT_PROVIDER_ORDER.includes(normalized as ProviderName)
+        ? (normalized as ProviderName)
+        : undefined;
+
+  if (!mapped) return [...DEFAULT_PROVIDER_ORDER];
+  return [mapped, ...DEFAULT_PROVIDER_ORDER.filter((p) => p !== mapped)];
+}
+
+function sanitizeHistoryText(content: string): string {
+  let text = content || "";
+  if (text.includes("data:image/")) {
+    text = text
+      .replace(
+        /!\[Uploaded Image\]\(data:image\/[^)]+\)/g,
+        "[Image Attached]",
+      )
+      .replace(
+        /data:image\/[^;]+;base64,[A-Za-z0-9+/=]+/g,
+        "[Image Attached]",
+      );
+  }
+  return text;
+}
+
 function constructMessagesParam(
   conversationMessages: any[],
   userMessage: string,
   imageUrl?: string,
 ): any[] {
-  const messagesParam: any[] = conversationMessages.map((m) => {
-    let text = m.content || "";
-    if (text.includes("data:image/")) {
-      text = text
-        .replace(
-          /!\[Uploaded Image\]\(data:image\/[^)]+\)/g,
-          "[Image Attached]",
-        )
-        .replace(
-          /data:image\/[^;]+;base64,[A-Za-z0-9+/=]+/g,
-          "[Image Attached]",
-        );
-    }
-    return {
-      role: m.role === "user" ? ("user" as const) : ("assistant" as const),
-      content: text,
-    };
-  });
+  const messagesParam: any[] = conversationMessages.map((m) => ({
+    role: m.role === "user" ? ("user" as const) : ("assistant" as const),
+    content: sanitizeHistoryText(m.content),
+  }));
 
   const formattedUserText = userMessage
     ? `### User Input:\n${userMessage}`
@@ -45,6 +69,73 @@ function constructMessagesParam(
 
   messagesParam.push({ role: "user", content: userContent as any });
   return messagesParam;
+}
+
+function constructAnthropicMessagesParam(
+  conversationMessages: any[],
+  userMessage: string,
+  imageUrl?: string,
+): any[] {
+  const anthropicMessages: any[] = conversationMessages.map((m) => ({
+    role: m.role === "user" ? ("user" as const) : ("assistant" as const),
+    content: sanitizeHistoryText(m.content),
+  }));
+
+  const formattedUserText = userMessage
+    ? `### User Input:\n${userMessage}`
+    : `Please analyze this attached image.`;
+
+  if (imageUrl) {
+    const contentBlocks: any[] = [];
+    const dataMatch = imageUrl.match(/^data:(image\/[^;]+);base64,(.+)$/);
+    if (dataMatch) {
+      contentBlocks.push({
+        type: "image",
+        source: {
+          type: "base64",
+          media_type: dataMatch[1],
+          data: dataMatch[2],
+        },
+      });
+    } else if (/^https?:\/\//i.test(imageUrl)) {
+      contentBlocks.push({
+        type: "image",
+        source: {
+          type: "url",
+          url: imageUrl,
+        },
+      });
+    }
+    contentBlocks.push({ type: "text", text: formattedUserText });
+    anthropicMessages.push({ role: "user" as const, content: contentBlocks });
+  } else {
+    anthropicMessages.push({
+      role: "user" as const,
+      content: formattedUserText,
+    });
+  }
+
+  return anthropicMessages;
+}
+
+async function runFallbackSearch(
+  merchantId: string,
+  userMessage: string,
+  botMode: string,
+  template?: string,
+): Promise<{ finalReply: string; retrievedProducts: any[] }> {
+  const searchRes = await searchProductsTool(merchantId, userMessage, 5);
+  let finalReply: string;
+  if (searchRes.length > 0) {
+    finalReply = `Here are some products matching "${userMessage}":`;
+  } else if (botMode === "support" || template === "Customer Support") {
+    finalReply = `I am here to assist with questions about our company, services, and projects.`;
+  } else if (botMode === "sales") {
+    finalReply = `Welcome! How can I assist you with our services and projects today?`;
+  } else {
+    finalReply = `Welcome! How can I help you explore our website today?`;
+  }
+  return { finalReply, retrievedProducts: searchRes };
 }
 
 export async function executeLlmCascade(
@@ -63,139 +154,94 @@ export async function executeLlmCascade(
   let executionSuccess = false;
   let retrievedProducts: any[] = [];
 
-  let selectedProvider = preferredProvider || "";
-  if (!selectedProvider) {
-    if (keyRotator.hasOpenRouterKeys()) selectedProvider = "openrouter";
-    else if (keyRotator.hasGeminiKeys()) selectedProvider = "gemini";
-    else if (keyRotator.hasGroqKeys()) selectedProvider = "groq";
-    else if (keyRotator.hasAnthropicKeys()) selectedProvider = "claude";
-  }
-
+  const providerOrder = getProviderOrder(preferredProvider);
   const messagesParam = constructMessagesParam(
     conversationMessages,
     userMessage,
     imageUrl,
   );
+  const fullMessages = [
+    { role: "system", content: systemPromptWithRag },
+    ...messagesParam,
+  ];
 
-  // Attempt 1: OpenRouter Pool (Meta LLaMA 3.3 70B - Fast, natural, human & warm)
-  if (
-    !executionSuccess &&
-    (selectedProvider === "openrouter" || keyRotator.hasOpenRouterKeys())
-  ) {
-    try {
-      const result = await keyRotator.executeOpenRouterCompletion(
-        "meta-llama/llama-3.3-70b-instruct",
-        [{ role: "system", content: systemPromptWithRag }, ...messagesParam],
-        850,
-      );
-      finalReply = result.content;
-      estimatedTokens = result.tokensUsed;
-      executionSuccess = true;
-    } catch (error) {
-      logger.error(
-        "OpenRouter provider pool failed, falling back to Gemini:",
-        error,
-      );
-      selectedProvider = "gemini";
-    }
-  }
+  for (const currentProvider of providerOrder) {
+    if (executionSuccess) break;
 
-  // Attempt 2: Google Gemini 1.5 Flash
-  if (
-    (selectedProvider === "gemini" || keyRotator.hasGeminiKeys()) &&
-    !executionSuccess
-  ) {
-    try {
-      const result = await keyRotator.executeGeminiCompletion(
-        "gemini-1.5-flash",
-        [{ role: "system", content: systemPromptWithRag }, ...messagesParam],
-        850,
-      );
-      finalReply = result.content;
-      estimatedTokens = result.tokensUsed;
-      executionSuccess = true;
-    } catch (error) {
-      logger.error(
-        "Gemini provider pool failed, falling back to Groq pool:",
-        error,
-      );
-      selectedProvider = "groq";
-    }
-  }
-
-  // Attempt 3: Groq Pool
-  if (
-    !executionSuccess &&
-    (selectedProvider === "groq" || keyRotator.hasGroqKeys())
-  ) {
-    try {
-      const model = imageUrl
-        ? "llama-3.2-11b-vision-preview"
-        : "openai/gpt-oss-120b";
-      const result = await keyRotator.executeGroqCompletion(
-        model,
-        [{ role: "system", content: systemPromptWithRag }, ...messagesParam],
-        850,
-      );
-      finalReply = result.content;
-      estimatedTokens = result.tokensUsed;
-      executionSuccess = true;
-    } catch (error) {
-      logger.error(
-        "Groq provider pool failed, falling back to Anthropic:",
-        error,
-      );
-      selectedProvider = "claude";
-    }
-  }
-
-  // Attempt 4: Anthropic Claude 3.5 Sonnet
-  if (
-    !executionSuccess &&
-    (selectedProvider === "claude" || keyRotator.hasAnthropicKeys())
-  ) {
-    try {
-      const anthropicMessages = conversationMessages.map((m) => ({
-        role: m.role === "user" ? ("user" as const) : ("assistant" as const),
-        content: m.content || "",
-      }));
-      anthropicMessages.push({ role: "user" as const, content: userMessage });
-
-      const result = await keyRotator.executeAnthropicCompletion(
-        "claude-3-5-sonnet-20241022",
-        systemPromptWithRag,
-        anthropicMessages,
-        850,
-      );
-      finalReply = result.content;
-      estimatedTokens = result.tokensUsed;
-      executionSuccess = true;
-    } catch (error) {
-      logger.error("Anthropic provider pool failed:", error);
-      selectedProvider = "fallback";
+    if (currentProvider === "openrouter" && keyRotator.hasOpenRouterKeys()) {
+      try {
+        const result = await keyRotator.executeOpenRouterCompletion(
+          "meta-llama/llama-3.3-70b-instruct",
+          fullMessages,
+          850,
+        );
+        finalReply = result.content;
+        estimatedTokens = result.tokensUsed;
+        executionSuccess = true;
+      } catch (error) {
+        logger.error("OpenRouter provider pool failed, trying next:", error);
+      }
+    } else if (currentProvider === "gemini" && keyRotator.hasGeminiKeys()) {
+      try {
+        const result = await keyRotator.executeGeminiCompletion(
+          "gemini-1.5-flash",
+          fullMessages,
+          850,
+        );
+        finalReply = result.content;
+        estimatedTokens = result.tokensUsed;
+        executionSuccess = true;
+      } catch (error) {
+        logger.error("Gemini provider pool failed, trying next:", error);
+      }
+    } else if (currentProvider === "groq" && keyRotator.hasGroqKeys()) {
+      try {
+        const model = imageUrl
+          ? "llama-3.2-11b-vision-preview"
+          : "openai/gpt-oss-120b";
+        const result = await keyRotator.executeGroqCompletion(
+          model,
+          fullMessages,
+          850,
+        );
+        finalReply = result.content;
+        estimatedTokens = result.tokensUsed;
+        executionSuccess = true;
+      } catch (error) {
+        logger.error("Groq provider pool failed, trying next:", error);
+      }
+    } else if (currentProvider === "claude" && keyRotator.hasAnthropicKeys()) {
+      try {
+        const anthropicMessages = constructAnthropicMessagesParam(
+          conversationMessages,
+          userMessage,
+          imageUrl,
+        );
+        const result = await keyRotator.executeAnthropicCompletion(
+          "claude-3-5-sonnet-20241022",
+          systemPromptWithRag,
+          anthropicMessages,
+          850,
+        );
+        finalReply = result.content;
+        estimatedTokens = result.tokensUsed;
+        executionSuccess = true;
+      } catch (error) {
+        logger.error("Anthropic provider pool failed, trying next:", error);
+      }
     }
   }
 
   // Fallback to local DB text search when API calls fail or keys are missing
-  if (selectedProvider === "fallback" || !finalReply) {
-    const searchRes = await searchProductsTool(
+  if (!executionSuccess || !finalReply) {
+    const fallback = await runFallbackSearch(
       merchantId,
       userMessage,
-      undefined,
-      5,
+      botMode,
+      template,
     );
-    retrievedProducts = searchRes;
-    if (searchRes.length > 0) {
-      finalReply = `Here are some products matching "${userMessage}":`;
-    } else {
-      if (botMode === "support" || template === "Customer Support") {
-        finalReply = `I am here to assist with questions about our company, services, and projects.`;
-      } else if (botMode === "sales") {
-        finalReply = `Welcome! How can I assist you with our services and projects today?`;
-      } else {
-        finalReply = `Welcome! How can I help you explore our website today?`;
-      }
-    }
+    finalReply = fallback.finalReply;
+    retrievedProducts = fallback.retrievedProducts;
   }
 
   return {
@@ -207,7 +253,7 @@ export async function executeLlmCascade(
 }
 
 /**
- * Executes LLM Provider Cascade in real-time streaming mode (Gemini -> Groq -> OpenRouter -> Claude).
+ * Executes LLM Provider Cascade in real-time streaming mode.
  */
 export async function executeLlmCascadeStream(
   merchantId: string,
@@ -226,143 +272,98 @@ export async function executeLlmCascadeStream(
   let executionSuccess = false;
   let retrievedProducts: any[] = [];
 
-  let selectedProvider = preferredProvider || "";
-  if (!selectedProvider) {
-    if (keyRotator.hasOpenRouterKeys()) selectedProvider = "openrouter";
-    else if (keyRotator.hasGeminiKeys()) selectedProvider = "gemini";
-    else if (keyRotator.hasGroqKeys()) selectedProvider = "groq";
-    else if (keyRotator.hasAnthropicKeys()) selectedProvider = "claude";
-  }
-
+  const providerOrder = getProviderOrder(preferredProvider);
   const messagesParam = constructMessagesParam(
     conversationMessages,
     userMessage,
     imageUrl,
   );
+  const fullMessages = [
+    { role: "system", content: systemPromptWithRag },
+    ...messagesParam,
+  ];
 
-  // Attempt 1: OpenRouter Stream (Meta LLaMA 3.3 70B - Fast, natural, human & warm)
-  if (
-    !executionSuccess &&
-    (selectedProvider === "openrouter" || keyRotator.hasOpenRouterKeys())
-  ) {
-    try {
-      const result = await keyRotator.executeOpenRouterStream(
-        "meta-llama/llama-3.3-70b-instruct",
-        [{ role: "system", content: systemPromptWithRag }, ...messagesParam],
-        onToken,
-        850,
-      );
-      finalReply = result.content;
-      estimatedTokens = result.tokensUsed;
-      executionSuccess = true;
-    } catch (error) {
-      logger.error(
-        "OpenRouter stream pool failed, falling back to Gemini stream:",
-        error,
-      );
-      selectedProvider = "gemini";
-    }
-  }
+  for (const currentProvider of providerOrder) {
+    if (executionSuccess) break;
 
-  // Attempt 2: Google Gemini Flash Stream
-  if (
-    (selectedProvider === "gemini" || keyRotator.hasGeminiKeys()) &&
-    !executionSuccess
-  ) {
-    try {
-      const result = await keyRotator.executeGeminiStream(
-        "gemini-1.5-flash",
-        [{ role: "system", content: systemPromptWithRag }, ...messagesParam],
-        onToken,
-        850,
-      );
-      finalReply = result.content;
-      estimatedTokens = result.tokensUsed;
-      executionSuccess = true;
-    } catch (error) {
-      logger.error(
-        "Gemini stream pool failed, falling back to Groq stream:",
-        error,
-      );
-      selectedProvider = "groq";
-    }
-  }
-
-  // Attempt 3: Groq Stream
-  if (
-    !executionSuccess &&
-    (selectedProvider === "groq" || keyRotator.hasGroqKeys())
-  ) {
-    try {
-      const model = imageUrl
-        ? "llama-3.2-11b-vision-preview"
-        : "openai/gpt-oss-120b";
-      const result = await keyRotator.executeGroqStream(
-        model,
-        [{ role: "system", content: systemPromptWithRag }, ...messagesParam],
-        onToken,
-        850,
-      );
-      finalReply = result.content;
-      estimatedTokens = result.tokensUsed;
-      executionSuccess = true;
-    } catch (error) {
-      logger.error(
-        "Groq stream pool failed, falling back to Anthropic stream:",
-        error,
-      );
-      selectedProvider = "claude";
-    }
-  }
-
-  // Attempt 4: Anthropic Claude Stream
-  if (
-    !executionSuccess &&
-    (selectedProvider === "claude" || keyRotator.hasAnthropicKeys())
-  ) {
-    try {
-      const anthropicMessages = conversationMessages.map((m) => ({
-        role: m.role === "user" ? ("user" as const) : ("assistant" as const),
-        content: m.content || "",
-      }));
-      anthropicMessages.push({ role: "user" as const, content: userMessage });
-
-      const result = await keyRotator.executeAnthropicStream(
-        "claude-3-5-sonnet-20241022",
-        systemPromptWithRag,
-        anthropicMessages,
-        onToken,
-        850,
-      );
-      finalReply = result.content;
-      estimatedTokens = result.tokensUsed;
-      executionSuccess = true;
-    } catch (error) {
-      logger.error("Anthropic stream pool failed:", error);
-      selectedProvider = "fallback";
+    if (currentProvider === "openrouter" && keyRotator.hasOpenRouterKeys()) {
+      try {
+        const result = await keyRotator.executeOpenRouterStream(
+          "meta-llama/llama-3.3-70b-instruct",
+          fullMessages,
+          onToken,
+          850,
+        );
+        finalReply = result.content;
+        estimatedTokens = result.tokensUsed;
+        executionSuccess = true;
+      } catch (error) {
+        logger.error("OpenRouter stream pool failed, trying next:", error);
+      }
+    } else if (currentProvider === "gemini" && keyRotator.hasGeminiKeys()) {
+      try {
+        const result = await keyRotator.executeGeminiStream(
+          "gemini-1.5-flash",
+          fullMessages,
+          onToken,
+          850,
+        );
+        finalReply = result.content;
+        estimatedTokens = result.tokensUsed;
+        executionSuccess = true;
+      } catch (error) {
+        logger.error("Gemini stream pool failed, trying next:", error);
+      }
+    } else if (currentProvider === "groq" && keyRotator.hasGroqKeys()) {
+      try {
+        const model = imageUrl
+          ? "llama-3.2-11b-vision-preview"
+          : "openai/gpt-oss-120b";
+        const result = await keyRotator.executeGroqStream(
+          model,
+          fullMessages,
+          onToken,
+          850,
+        );
+        finalReply = result.content;
+        estimatedTokens = result.tokensUsed;
+        executionSuccess = true;
+      } catch (error) {
+        logger.error("Groq stream pool failed, trying next:", error);
+      }
+    } else if (currentProvider === "claude" && keyRotator.hasAnthropicKeys()) {
+      try {
+        const anthropicMessages = constructAnthropicMessagesParam(
+          conversationMessages,
+          userMessage,
+          imageUrl,
+        );
+        const result = await keyRotator.executeAnthropicStream(
+          "claude-3-5-sonnet-20241022",
+          systemPromptWithRag,
+          anthropicMessages,
+          onToken,
+          850,
+        );
+        finalReply = result.content;
+        estimatedTokens = result.tokensUsed;
+        executionSuccess = true;
+      } catch (error) {
+        logger.error("Anthropic stream pool failed, trying next:", error);
+      }
     }
   }
 
   // Fallback to local DB search
-  if (selectedProvider === "fallback" || !finalReply) {
-    const searchRes = await searchProductsTool(
+  if (!executionSuccess || !finalReply) {
+    const fallback = await runFallbackSearch(
       merchantId,
       userMessage,
-      undefined,
-      5,
+      botMode,
+      template,
     );
-    retrievedProducts = searchRes;
-    if (searchRes.length > 0) {
-      finalReply = `Here are some products matching "${userMessage}":`;
-    } else {
-      if (botMode === "support" || template === "Customer Support") {
-        finalReply = `I am here to assist with questions about our company, services, and projects.`;
-      } else if (botMode === "sales") {
-        finalReply = `Welcome! How can I assist you with our services and projects today?`;
-      } else {
-        finalReply = `Welcome! How can I help you explore our website today?`;
-      }
-    }
+    finalReply = fallback.finalReply;
+    retrievedProducts = fallback.retrievedProducts;
     onToken(finalReply);
   }
 
