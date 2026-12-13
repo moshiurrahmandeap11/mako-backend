@@ -3,6 +3,7 @@
  */
 
 interface CachedResponse {
+  merchantId: string;
   reply: string;
   thoughts: string[];
   products: any[];
@@ -69,6 +70,7 @@ export function setCachedResponse(
   }
 
   queryResponseCache.set(cacheKey, {
+    merchantId,
     reply,
     thoughts: thoughts.slice(0, 2),
     products: products.map((p) => ({
@@ -85,4 +87,14 @@ export function setCachedResponse(
     })),
     timestamp: now,
   });
+}
+
+export function invalidateMerchantCache(merchantId: string): void {
+  if (!merchantId) return;
+  const prefix = `${merchantId}:`;
+  for (const [key, entry] of queryResponseCache.entries()) {
+    if (entry.merchantId === merchantId || key.startsWith(prefix)) {
+      queryResponseCache.delete(key);
+    }
+  }
 }
