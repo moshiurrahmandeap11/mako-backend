@@ -12,13 +12,12 @@ if (!connectionString) {
 }
 
 function getNeonSqlEndpoint(connStr: string): string {
-  try {
-    const sanitized = connStr.replace(/^postgres(ql)?:\/\//i, 'http://');
-    const parsed = new URL(sanitized);
-    return `https://${parsed.host}/sql`;
-  } catch {
-    return 'https://ep-long-cell-ay5y8og7-pooler.c-5.us-east-2.aws.neon.tech/sql';
+  const sanitized = connStr.replace(/^postgres(ql)?:\/\//i, 'http://');
+  const parsed = new URL(sanitized);
+  if (!parsed.host) {
+    throw new Error('Invalid DATABASE_URL: missing host');
   }
+  return `https://${parsed.host}/sql`;
 }
 
 function executeQuery(query: string): Promise<any> {
