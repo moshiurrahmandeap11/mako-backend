@@ -3,6 +3,7 @@ import { executeRawNeonQuery, prisma } from "../../config/db";
 import { DashboardAuthRequest } from "../../middleware/authenticateDashboard";
 import { generateEmbedding } from "../../utils/embeddings";
 import { logger } from "../../utils/logger";
+import { invalidateMerchantCache } from "../chat/utils/chatCache";
 
 export async function createProduct(
   req: DashboardAuthRequest,
@@ -56,6 +57,8 @@ export async function createProduct(
       `UPDATE "Product" SET embedding = $1::vector WHERE id = $2`,
       [vectorStr, product.id],
     );
+
+    invalidateMerchantCache(merchantId);
 
     res.status(201).json({ message: "Product created successfully", product });
   } catch (error) {
@@ -199,6 +202,8 @@ export async function updateProduct(
       );
     }
 
+    invalidateMerchantCache(merchantId);
+
     res.json({
       message: "Product updated successfully",
       product: updatedProduct,
@@ -228,6 +233,8 @@ export async function deleteProduct(
 
     await prisma.product.delete({ where: { id: productId } });
 
+    invalidateMerchantCache(merchantId);
+
     res.json({ message: "Product deleted successfully." });
   } catch (error) {
     logger.error("Delete Product Error:", error);
@@ -255,6 +262,8 @@ export async function deleteBulkProducts(
       },
     });
 
+    invalidateMerchantCache(merchantId);
+
     res.json({
       message: `Successfully deleted ${deleteResult.count} products.`,
       count: deleteResult.count,
@@ -281,6 +290,8 @@ export async function clearAllProducts(
     const deleteResult = await prisma.product.deleteMany({
       where: whereClause,
     });
+
+    invalidateMerchantCache(merchantId);
 
     res.json({
       message: `Successfully cleared ${deleteResult.count} products.`,
@@ -372,6 +383,8 @@ export async function importProducts(
         createdCount++;
       }
     }
+
+    invalidateMerchantCache(merchantId);
 
     res.json({
       message: "Import complete",
