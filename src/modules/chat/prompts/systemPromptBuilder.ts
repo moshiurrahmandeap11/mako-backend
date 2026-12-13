@@ -6,7 +6,6 @@ import { loadAiPromptsYaml } from "./promptLoader";
 export function buildSystemPrompt(
   merchantName: string,
   primaryDomain: string,
-  botMode: string,
   customPrompt?: string,
   template?: string,
   hasStoreProducts: boolean = false,
