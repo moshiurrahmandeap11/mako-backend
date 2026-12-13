@@ -19,12 +19,19 @@ import {
 } from "./utils/cartActionParser";
 import { getCachedResponse, setCachedResponse } from "./utils/chatCache";
 
+export interface ChatSource {
+  title: string;
+  url: string;
+  type: "product" | "knowledge" | "web";
+}
+
 export interface ChatResponse {
   sessionId: string;
   reply: string;
   products: any[];
   cartAction?: any;
   thoughts: string[];
+  sources: ChatSource[];
 }
 
 function sanitizeUntrustedText(value: unknown, maxLen: number = 1200): string {
@@ -121,19 +128,42 @@ async function getOrCreateConversation(merchantId: string, sessionId: string) {
   };
 }
 
+function deduplicateSources(sources: ChatSource[]): ChatSource[] {
+  const seen = new Set<string>();
+  const result: ChatSource[] = [];
+  for (const s of sources) {
+    const url = (s?.url || "").trim();
+    if (!url || (!/^https?:\/\//i.test(url) && !url.startsWith("/"))) continue;
+    if (!seen.has(url)) {
+      seen.add(url);
+      result.push({
+        title: (s.title || url).trim().slice(0, 140),
+        url,
+        type: s.type,
+      });
+    }
+  }
+  return result;
+}
+
 async function buildRagContext(
   merchantId: string,
   userMessage: string,
   effectiveDomain: string,
   merchantName: string,
   addThought: (t: string) => void,
-): Promise<{ retrievedProducts: any[]; ragContext: string }> {
+): Promise<{
+  retrievedProducts: any[];
+  ragContext: string;
+  ragSources: ChatSource[];
+}> {
   let retrievedProducts: any[] = [];
   let ragContext = "";
+  const ragSources: ChatSource[] = [];
 
   try {
     const ragTimeout = new Promise<[any[], any[]]>((resolve) =>
-      setTimeout(() => resolve([[], []]), 1200),
+      setTimeout(() => resolve([[], []]), 2800),
     );
 
     const [retrievedProductsRes, retrievedKnowledgeRes] = await Promise.race([
@@ -185,6 +215,13 @@ async function buildRagContext(
             p.productUrl || `/products/${p.id}`,
             300,
           );
+          if (p.productUrl) {
+            ragSources.push({
+              title: safeTitle,
+              url: safeUrl,
+              type: "product",
+            });
+          }
           const safeCategory = sanitizeUntrustedText(
             p.category || "General",
             80,
@@ -206,6 +243,15 @@ async function buildRagContext(
 
     if (retrievedKnowledgeRes.length > 0) {
       addThought(`Retrieved relevant website knowledge and policies`);
+      for (const k of retrievedKnowledgeRes) {
+        if (k.url) {
+          ragSources.push({
+            title: sanitizeUntrustedText(k.url, 140),
+            url: sanitizeUntrustedText(k.url, 300),
+            type: "knowledge",
+          });
+        }
+      }
       const knowledgeBlocks = retrievedKnowledgeRes
         .map(
           (k) =>
@@ -233,6 +279,15 @@ async function buildRagContext(
       ]);
       if (webResults.length > 0) {
         addThought(`Incorporated latest web insights`);
+        for (const w of webResults) {
+          if (w.url) {
+            ragSources.push({
+              title: sanitizeUntrustedText(w.title || w.url, 140),
+              url: sanitizeUntrustedText(w.url, 300),
+              type: "web",
+            });
+          }
+        }
         const webBlocks = webResults
           .map(
             (w) =>
@@ -261,7 +316,7 @@ Currently, no specific catalog items or knowledge base articles matched this que
     logger.error("RAG Search Error:", err);
   }
 
-  return { retrievedProducts, ragContext };
+  return { retrievedProducts, ragContext, ragSources };
 }
 
 export async function processChatMessage(
@@ -275,7 +330,7 @@ export async function processChatMessage(
   imageUrl?: string,
   requestDomain?: string,
 ): Promise<ChatResponse> {
-  userMessage = (userMessage || "").trim().slice(0, 250);
+  userMessage = (userMessage || "").trim().slice(0, 1200);
 
   const { merchantName, effectiveDomain } = await resolveMerchantIdentity(
     merchantId,
@@ -328,6 +383,7 @@ export async function processChatMessage(
       products: [],
       cartAction: null,
       thoughts: [],
+      sources: [],
     };
   }
 
@@ -357,6 +413,7 @@ export async function processChatMessage(
       products: [],
       cartAction: null,
       thoughts: [`Verified assistant persona & safety policies`],
+      sources: [],
     };
   }
 
@@ -382,6 +439,7 @@ export async function processChatMessage(
       products: cached.products || [],
       cartAction: null,
       thoughts: ["Retrieved verified instant response", ...cached.thoughts],
+      sources: [],
     };
   }
 
@@ -494,6 +552,11 @@ export async function processChatMessage(
     recommendedProducts,
   );
 
+  const sources = deduplicateSources([
+    ...ragResult.ragSources,
+    ...(llmResult.sources || []),
+  ]);
+
   thoughts.push("✨ Formulated optimal response.");
 
   return {
@@ -502,6 +565,7 @@ export async function processChatMessage(
     products: formatProductList(recommendedProducts),
     cartAction,
     thoughts: [],
+    sources,
   };
 }
 
@@ -520,8 +584,9 @@ export async function processChatMessageStream(
   template?: string,
   imageUrl?: string,
   requestDomain?: string,
+  onSources?: (sources: ChatSource[]) => void,
 ): Promise<ChatResponse> {
-  userMessage = (userMessage || "").trim().slice(0, 250);
+  userMessage = (userMessage || "").trim().slice(0, 1200);
 
   const { merchantName, effectiveDomain } = await resolveMerchantIdentity(
     merchantId,
@@ -576,6 +641,7 @@ export async function processChatMessageStream(
       thoughts: [],
       cartAction: null,
       products: [],
+      sources: [],
     };
   }
 
@@ -608,6 +674,7 @@ export async function processChatMessageStream(
       thoughts: [`Verified assistant persona & safety policies`],
       cartAction: null,
       products: [],
+      sources: [],
     };
   }
 
@@ -636,6 +703,7 @@ export async function processChatMessageStream(
       products: cached.products || [],
       cartAction: null,
       thoughts: ["Retrieved verified instant response", ...cached.thoughts],
+      sources: [],
     };
   }
 
@@ -751,11 +819,21 @@ export async function processChatMessageStream(
     recommendedProducts,
   );
 
+  const sources = deduplicateSources([
+    ...ragResult.ragSources,
+    ...(llmResult.sources || []),
+  ]);
+
+  if (sources.length > 0 && onSources) {
+    onSources(sources);
+  }
+
   return {
     sessionId,
     reply: finalReply,
     products: formatProductList(recommendedProducts),
     cartAction,
     thoughts,
+    sources,
   };
 }
