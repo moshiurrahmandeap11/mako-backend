@@ -5,7 +5,6 @@ import { logger } from "../../../utils/logger";
 export async function searchProductsTool(
   merchantId: string,
   query: string,
-  category?: string,
   maxResults: number = 5,
   targetDomain?: string,
 ) {
@@ -20,27 +19,31 @@ export async function searchProductsTool(
 
     // 1. Generate query embedding
     const queryVector = await generateEmbedding(query);
+    const isRealVector = queryVector && queryVector.some((v) => v !== 0);
 
     let products: any[] = [];
 
-    try {
-      // Try pgvector cosine distance search
-      const rawResults = await executeRawNeonQuery(
-        `SELECT id, "externalId", title, description, price, currency, "imageUrl", "productUrl", category, "inStock", "options", "variants",
-                (embedding <=> $1::vector) as distance
-         FROM "Product"
-         WHERE "merchantId" = $2 AND "inStock" = true
-           AND ($4 = '' OR "productUrl" ILIKE $4)
-         ORDER BY distance ASC
-         LIMIT $3`,
-        [queryVector, merchantId, maxResults, domainFilter],
-      );
+    if (isRealVector) {
+      try {
+        const vectorStr = `[${queryVector.join(",")}]`;
+        // Try pgvector cosine distance search
+        const rawResults = await executeRawNeonQuery(
+          `SELECT id, "externalId", title, description, price, currency, "imageUrl", "productUrl", category, "inStock", "options", "variants",
+                  (embedding <=> $1::vector) as distance
+           FROM "Product"
+           WHERE "merchantId" = $2 AND "inStock" = true
+             AND ($4 = '' OR "productUrl" ILIKE $4)
+           ORDER BY distance ASC
+           LIMIT $3`,
+          [vectorStr, merchantId, maxResults, domainFilter],
+        );
 
-      if (rawResults && rawResults.length > 0) {
-        products = rawResults;
+        if (rawResults && rawResults.length > 0) {
+          products = rawResults;
+        }
+      } catch (e) {
+        logger.warn("pgvector search fallback to ILIKE text query:", e);
       }
-    } catch (e) {
-      logger.warn("pgvector search fallback to ILIKE text query:", e);
     }
 
     // Fallback: If vector search returns empty, perform multi-word tokenized search
