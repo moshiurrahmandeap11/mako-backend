@@ -1,5 +1,7 @@
 import * as cheerio from "cheerio";
 import crypto from "crypto";
+import dns from "dns";
+import net from "net";
 import puppeteer from "puppeteer";
 import { prisma } from "../config/db";
 import { generateEmbedding } from "../utils/embeddings";
@@ -61,33 +63,162 @@ export function generateDeterministicExternalId(
   return `PROD-${hash}`;
 }
 
-export function isSafeUrl(url: URL): boolean {
+function isPrivateOrReservedIpv4(ip: string): boolean {
+  const parts = ip.split(".").map((p) => Number(p));
+  if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
+    return true;
+  }
+  const [a, b] = parts;
+  if (a === 0) return true; // 0.0.0.0/8
+  if (a === 10) return true; // 10.0.0.0/8
+  if (a === 100 && b >= 64 && b <= 127) return true; // 100.64.0.0/10 (CGNAT)
+  if (a === 127) return true; // 127.0.0.0/8 (loopback)
+  if (a === 169 && b === 254) return true; // 169.254.0.0/16 (link-local / cloud metadata)
+  if (a === 172 && b >= 16 && b <= 31) return true; // 172.16.0.0/12
+  if (a === 192 && b === 0 && parts[2] === 0) return true; // 192.0.0.0/24
+  if (a === 192 && b === 168) return true; // 192.168.0.0/16
+  if (a === 198 && (b === 18 || b === 19)) return true; // 198.18.0.0/15 (benchmarking)
+  if (a >= 224) return true; // 224.0.0.0/4 multicast & 240.0.0.0/4 reserved
+  return false;
+}
+
+function expandIpv6(ip: string): number[] | null {
+  const withoutZone = ip.split("%")[0].toLowerCase();
+  const halves = withoutZone.split("::");
+  if (halves.length > 2) return null;
+
+  const parseGroups = (part: string): number[] | null => {
+    if (!part) return [];
+    const tokens = part.split(":");
+    const groups: number[] = [];
+    for (let i = 0; i < tokens.length; i++) {
+      const tok = tokens[i];
+      if (tok.includes(".")) {
+        if (i !== tokens.length - 1) return null;
+        const v4 = tok.split(".").map((n) => Number(n));
+        if (v4.length !== 4 || v4.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
+          return null;
+        }
+        groups.push((v4[0] << 8) | v4[1], (v4[2] << 8) | v4[3]);
+      } else {
+        if (!/^[0-9a-f]{1,4}$/.test(tok)) return null;
+        groups.push(parseInt(tok, 16));
+      }
+    }
+    return groups;
+  };
+
+  const left = parseGroups(halves[0]);
+  if (!left) return null;
+  if (halves.length === 1) {
+    return left.length === 8 ? left : null;
+  }
+  const right = parseGroups(halves[1]);
+  if (!right) return null;
+  const missing = 8 - (left.length + right.length);
+  if (missing < 1) return null;
+  return [...left, ...new Array(missing).fill(0), ...right];
+}
+
+export function isSafeIp(ip: string): boolean {
+  const cleanIp = ip.replace(/^\[|\]$/g, "").split("%")[0].trim();
+  if (net.isIPv4(cleanIp)) {
+    return !isPrivateOrReservedIpv4(cleanIp);
+  }
+  if (net.isIPv6(cleanIp)) {
+    const groups = expandIpv6(cleanIp);
+    if (!groups) return false;
+
+    const allZeroExceptLast = groups.slice(0, 7).every((g) => g === 0);
+    // Unspecified (::) and loopback (::1)
+    if (allZeroExceptLast && (groups[7] === 0 || groups[7] === 1)) return false;
+
+    // IPv4-mapped IPv6 (::ffff:0:0/96) and IPv4-compatible (::/96)
+    const isV4Mapped =
+      groups.slice(0, 5).every((g) => g === 0) && groups[5] === 0xffff;
+    if (isV4Mapped || groups.slice(0, 6).every((g) => g === 0)) {
+      const v4 = `${groups[6] >> 8}.${groups[6] & 0xff}.${groups[7] >> 8}.${groups[7] & 0xff}`;
+      return !isPrivateOrReservedIpv4(v4);
+    }
+
+    // fc00::/7 (Unique local address)
+    if ((groups[0] & 0xfe00) === 0xfc00) return false;
+    // fe80::/10 (Link-local)
+    if ((groups[0] & 0xffc0) === 0xfe80) return false;
+    // ff00::/8 (Multicast)
+    if ((groups[0] & 0xff00) === 0xff00) return false;
+    // 100::/64 (Discard-Only)
+    if (groups[0] === 0x0100 && groups[1] === 0 && groups[2] === 0 && groups[3] === 0) {
+      return false;
+    }
+
+    return true;
+  }
+  return false;
+}
+
+export async function isSafeUrl(url: URL): Promise<boolean> {
   if (url.protocol !== "http:" && url.protocol !== "https:") {
     return false;
   }
-  const hostname = url.hostname.toLowerCase();
+  const hostname = url.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  if (!hostname) return false;
 
   // Reject local and private hostnames
   if (
     hostname === "localhost" ||
-    hostname === "127.0.0.1" ||
-    hostname === "::1" ||
     hostname === "0.0.0.0" ||
     hostname.endsWith(".local") ||
     hostname.endsWith(".internal") ||
-    hostname.endsWith(".lan")
+    hostname.endsWith(".lan") ||
+    hostname.endsWith(".localhost")
   ) {
     return false;
   }
 
-  // Reject private and link-local IPv4 ranges
-  if (/^127\.\d+\.\d+\.\d+$/.test(hostname)) return false;
-  if (/^10\.\d+\.\d+\.\d+$/.test(hostname)) return false;
-  if (/^192\.168\.\d+\.\d+$/.test(hostname)) return false;
-  if (/^172\.(1[6-9]|2[0-9]|3[0-1])\.\d+\.\d+$/.test(hostname)) return false;
-  if (/^169\.254\.\d+\.\d+$/.test(hostname)) return false; // Cloud metadata IP
+  if (net.isIP(hostname)) {
+    return isSafeIp(hostname);
+  }
 
-  return true;
+  try {
+    const records = await dns.promises.lookup(hostname, { all: true });
+    if (!records || records.length === 0) return false;
+    return records.every((record) => isSafeIp(record.address));
+  } catch {
+    return false;
+  }
+}
+
+async function safeFetch(
+  urlStr: string,
+  options: RequestInit & { timeoutMs?: number; maxRedirects?: number } = {},
+): Promise<Response> {
+  const { timeoutMs = 10000, maxRedirects = 5, ...fetchOpts } = options;
+  let currentUrl = urlStr;
+
+  for (let i = 0; i <= maxRedirects; i++) {
+    const parsed = new URL(currentUrl);
+    if (!(await isSafeUrl(parsed))) {
+      throw new Error(`Blocked unsafe or restricted URL: ${parsed.href}`);
+    }
+
+    const res = await fetch(parsed.href, {
+      ...fetchOpts,
+      redirect: "manual",
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+
+    if (res.status >= 300 && res.status < 400) {
+      const location = res.headers.get("location");
+      if (!location) return res;
+      currentUrl = new URL(location, parsed.href).href;
+      continue;
+    }
+
+    return res;
+  }
+
+  throw new Error(`Too many redirects while fetching ${urlStr}`);
 }
 
 /**
@@ -97,12 +228,12 @@ async function fetchRobotsSitemaps(origin: string): Promise<string[]> {
   const sitemapUrls: string[] = [];
   try {
     const robotsUrl = `${origin}/robots.txt`;
-    const res = await fetch(robotsUrl, {
+    const res = await safeFetch(robotsUrl, {
       headers: {
         "User-Agent":
           "Mozilla/5.0 (compatible; LabtoBot/2.0; +https://labtoai.com)",
       },
-      signal: AbortSignal.timeout(5000),
+      timeoutMs: 5000,
     });
     if (res.ok) {
       const text = await res.text();
@@ -130,13 +261,18 @@ async function fetchSitemapUrls(
 
   const discoveredUrls: string[] = [];
   try {
-    const res = await fetch(sitemapUrl, {
+    const parsedSitemapUrl = new URL(sitemapUrl);
+    if (!(await isSafeUrl(parsedSitemapUrl))) {
+      return [];
+    }
+
+    const res = await safeFetch(parsedSitemapUrl.href, {
       headers: {
         "User-Agent":
           "Mozilla/5.0 (compatible; LabtoBot/2.0; +https://labtoai.com)",
         Accept: "application/xml,text/xml,*/*",
       },
-      signal: AbortSignal.timeout(6000),
+      timeoutMs: 6000,
     });
     if (!res.ok) return [];
 
@@ -151,12 +287,18 @@ async function fetchSitemapUrls(
     });
 
     for (const sub of subSitemaps.slice(0, 10)) {
-      const subUrls = await fetchSitemapUrls(
-        sub,
-        maxDepth - 1,
-        visitedSitemaps,
-      );
-      discoveredUrls.push(...subUrls);
+      try {
+        const subParsed = new URL(sub);
+        if (!(await isSafeUrl(subParsed))) continue;
+        const subUrls = await fetchSitemapUrls(
+          subParsed.href,
+          maxDepth - 1,
+          visitedSitemaps,
+        );
+        discoveredUrls.push(...subUrls);
+      } catch {
+        // skip invalid nested sitemap URL
+      }
     }
 
     // Check for URLs in <urlset>
@@ -205,90 +347,6 @@ async function discoverAllSitemapUrls(origin: string): Promise<string[]> {
   return Array.from(new Set(allFoundUrls));
 }
 
-/**
- * Extract dynamic SPA / Next.js / React / Vue internal route links from HTML and script tags
- */
-function extractSpaRoutes(html: string, baseUrl: URL): string[] {
-  const discoveredRoutes = new Set<string>();
-  const origin = baseUrl.origin;
-
-  // 1. Regular DOM anchors and interactive links
-  const $ = cheerio.load(html);
-  $(
-    'a[href], button[data-href], [data-url], link[rel="canonical"], meta[property="og:url"]',
-  ).each((_, el) => {
-    const href =
-      $(el).attr("href") ||
-      $(el).attr("data-href") ||
-      $(el).attr("data-url") ||
-      $(el).attr("content");
-    if (href && typeof href === "string") {
-      const trimmed = href.trim();
-      if (
-        !trimmed.startsWith("#") &&
-        !trimmed.startsWith("javascript:") &&
-        !trimmed.startsWith("mailto:") &&
-        !trimmed.startsWith("tel:")
-      ) {
-        try {
-          const fullUrl = new URL(trimmed, origin);
-          if (fullUrl.hostname === baseUrl.hostname) {
-            fullUrl.hash = "";
-            discoveredRoutes.add(fullUrl.href);
-          }
-        } catch {}
-      }
-    }
-  });
-
-  // 2. SPA Embedded Router & Script Payload Scanner
-  // Matches internal paths like /projects/slug, /products/item, /casestudies/case, /services/name, etc.
-  const pathRegex =
-    /(?:"|'|`|\/)(?:projects|products|services|casestudies|case-studies|portfolio|pricing|about|contact|shop|collection|blogs?|work|features|solutions)\/([a-zA-Z0-9_\-\/]{2,60})(?:"|'|`)/g;
-
-  const matches = html.matchAll(pathRegex);
-  for (const m of matches) {
-    if (m[0]) {
-      const cleanPath = m[0].replace(/["'`]/g, "");
-      const formattedPath = cleanPath.startsWith("/")
-        ? cleanPath
-        : `/${cleanPath}`;
-      try {
-        const fullUrl = new URL(formattedPath, origin);
-        if (fullUrl.hostname === baseUrl.hostname) {
-          discoveredRoutes.add(fullUrl.href);
-        }
-      } catch {}
-    }
-  }
-
-  // 3. Next.js App Router Page Manifest & __NEXT_DATA__ scanning
-  $("script").each((_, el) => {
-    const scriptContent = $(el).html() || "";
-    if (
-      scriptContent.includes("__NEXT_DATA__") ||
-      scriptContent.includes("self.__next_f") ||
-      scriptContent.includes("/_next/")
-    ) {
-      const routeMatches = scriptContent.matchAll(
-        /"(\/(?:projects|products|casestudies|services|pricing|about|contact)[^"\\?#]+)"/g,
-      );
-      for (const rm of routeMatches) {
-        if (rm[1] && !rm[1].includes(".js") && !rm[1].includes(".css")) {
-          try {
-            const fullUrl = new URL(rm[1], origin);
-            if (fullUrl.hostname === baseUrl.hostname) {
-              discoveredRoutes.add(fullUrl.href);
-            }
-          } catch {}
-        }
-      }
-    }
-  });
-
-  return Array.from(discoveredRoutes);
-}
-
 export function decodeCloudflareEmail(encodedHex: string): string {
   try {
     let email = "";
@@ -311,7 +369,6 @@ async function indexPageContent(
   html: string,
   merchantId: string,
   origin: string,
-  isMainDomain = false,
 ): Promise<{
   products: ScrapedProduct[];
   chunksCount: number;
@@ -499,6 +556,42 @@ async function indexPageContent(
         if (productsFound.length > 0) {
           productsFound[0].options = extractedOptions;
           productsFound[0].variants = extractedVariants;
+        } else {
+          const wooTitle =
+            $("h1").first().text().trim() || pageTitle.split(/[-–|]/)[0].trim();
+          const wooImg =
+            $('meta[property="og:image"]').attr("content") ||
+            $(".woocommerce-product-gallery img, .product-image img, img")
+              .first()
+              .attr("src") ||
+            ogImage ||
+            "";
+          const fullWooImg = wooImg
+            ? wooImg.startsWith("http")
+              ? wooImg
+              : new URL(wooImg, origin).href
+            : "";
+          const wooButtonId =
+            $('form.cart button[name="add-to-cart"]').val() ||
+            $('form.cart input[name="add-to-cart"]').val() ||
+            $('form.cart input[name="product_id"]').val() ||
+            $("[data-product_id]").first().attr("data-product_id");
+
+          productsFound.push({
+            externalId: wooButtonId ? String(wooButtonId).trim() : pId,
+            title: wooTitle || "Product",
+            description:
+              metaDescription || `${wooTitle || "Product"} - Available at ${pUrl}`,
+            price: pPrice,
+            currency: "USD",
+            imageUrl: fullWooImg,
+            productUrl: pUrl,
+            category: "Products",
+            inStock: true,
+            options: extractedOptions.length > 0 ? extractedOptions : undefined,
+            variants:
+              extractedVariants.length > 0 ? extractedVariants : undefined,
+          });
         }
       }
     } catch {}
@@ -1071,73 +1164,71 @@ async function indexPageContent(
       : "";
   const pageMarkdown = `${headerPrefix}\n\n${headings.join("\n")}\n\n${contentBlocks.slice(0, 30).join("\n\n")}${linksSection}`;
 
-  // Clean previous chunks for this specific page atomically before inserting new ones
-  await prisma
-    .$executeRawUnsafe(
-      `DELETE FROM "KnowledgeChunk" WHERE "merchantId" = $1 AND "url" = $2`,
-      merchantId,
-      currentUrlStr,
-    )
-    .catch(() => {});
-
   // 4. Save Granular Structured Chunks (~380-450 chars) to KnowledgeChunk with vector embeddings
-  let chunksCreated = 0;
+  const chunkPayloads: Array<{ content: string; embedding: number[] | null }> =
+    [];
   let currentChunk = `${headerPrefix}\n\n`;
   const elementsToChunk = [...headings, ...contentBlocks, ...pageLinks];
 
   for (const el of elementsToChunk) {
     currentChunk += el + "\n\n";
     if (currentChunk.length >= 380) {
+      const content = currentChunk.trim();
+      let embedding: number[] | null = null;
       try {
-        const kChunk = await (prisma as any).knowledgeChunk.create({
-          data: {
-            merchantId,
-            url: currentUrlStr,
-            content: currentChunk.trim(),
-          },
-        });
-        chunksCreated++;
-
-        try {
-          const emb = await generateEmbedding(currentChunk);
-          if (emb && emb.some((v) => v !== 0)) {
-            await prisma.$executeRawUnsafe(
-              `UPDATE "KnowledgeChunk" SET embedding = $1::vector WHERE id = $2`,
-              `[${emb.join(",")}]`,
-              kChunk.id,
-            );
-          }
-        } catch {}
-      } catch (err) {
-        logger.error(`KnowledgeChunk creation error on ${currentUrlStr}:`, err);
-      }
+        const emb = await generateEmbedding(currentChunk);
+        if (emb && emb.some((v) => v !== 0)) {
+          embedding = emb;
+        }
+      } catch {}
+      chunkPayloads.push({ content, embedding });
       currentChunk = `${headerPrefix}\n\n`;
     }
   }
 
   if (currentChunk.trim().length > headerPrefix.length + 10) {
+    const content = currentChunk.trim();
+    let embedding: number[] | null = null;
     try {
-      const kChunk = await (prisma as any).knowledgeChunk.create({
-        data: { merchantId, url: currentUrlStr, content: currentChunk.trim() },
-      });
-      chunksCreated++;
+      const emb = await generateEmbedding(currentChunk);
+      if (emb && emb.some((v) => v !== 0)) {
+        embedding = emb;
+      }
+    } catch {}
+    chunkPayloads.push({ content, embedding });
+  }
 
-      try {
-        const emb = await generateEmbedding(currentChunk);
-        if (emb && emb.some((v) => v !== 0)) {
-          await prisma.$executeRawUnsafe(
+  // Clean previous chunks for this specific page and insert new ones atomically
+  let chunksCreated = 0;
+  try {
+    await prisma.$transaction(async (tx) => {
+      await tx.$executeRawUnsafe(
+        `DELETE FROM "KnowledgeChunk" WHERE "merchantId" = $1 AND "url" = $2`,
+        merchantId,
+        currentUrlStr,
+      );
+
+      for (const payload of chunkPayloads) {
+        const kChunk = await (tx as any).knowledgeChunk.create({
+          data: {
+            merchantId,
+            url: currentUrlStr,
+            content: payload.content,
+          },
+        });
+        chunksCreated++;
+
+        if (payload.embedding) {
+          await tx.$executeRawUnsafe(
             `UPDATE "KnowledgeChunk" SET embedding = $1::vector WHERE id = $2`,
-            `[${emb.join(",")}]`,
+            `[${payload.embedding.join(",")}]`,
             kChunk.id,
           );
         }
-      } catch {}
-    } catch (err) {
-      logger.error(
-        `KnowledgeChunk final chunk creation error on ${currentUrlStr}:`,
-        err,
-      );
-    }
+      }
+    });
+  } catch (err) {
+    logger.error(`KnowledgeChunk transaction error on ${currentUrlStr}:`, err);
   }
 
   // 5. Upsert discovered products
@@ -1246,38 +1337,79 @@ export function isClientSideSpa(html: string): boolean {
  * Headless Browser SPA Hydration (Smart Puppeteer Scraper)
  * Used when a modern client-rendered SPA (Next.js, React, Vue) has missing or client-rendered DOM.
  */
+async function launchScraperBrowser() {
+  return puppeteer.launch({
+    headless: true,
+    args: [
+      "--no-sandbox",
+      "--disable-setuid-sandbox",
+      "--disable-dev-shm-usage",
+      "--disable-gpu",
+      "--no-first-run",
+    ],
+  });
+}
+
 export async function fetchRenderedHtmlWithPuppeteer(
   url: string,
+  sharedBrowser?: any,
 ): Promise<string> {
-  let browser: any = null;
+  let ownBrowser: any = null;
+  let page: any = null;
   try {
-    logger.info(
-      `[Puppeteer] Launching lightweight headless browser for SPA rendering on ${url}`,
-    );
-    browser = await puppeteer.launch({
-      headless: true,
-      args: [
-        "--no-sandbox",
-        "--disable-setuid-sandbox",
-        "--disable-dev-shm-usage",
-        "--disable-gpu",
-        "--no-first-run",
-      ],
-    });
+    const parsed = new URL(url);
+    if (!(await isSafeUrl(parsed))) {
+      logger.warn(`[Puppeteer] Blocked unsafe URL: ${url}`);
+      return "";
+    }
 
-    const page = await browser.newPage();
+    let browser = sharedBrowser;
+    if (!browser) {
+      logger.info(
+        `[Puppeteer] Launching lightweight headless browser for SPA rendering on ${url}`,
+      );
+      ownBrowser = await launchScraperBrowser();
+      browser = ownBrowser;
+    }
+
+    page = await browser.newPage();
     await page.setUserAgent(
       "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36 LabtoBot/2.0",
     );
 
-    // Save memory & speed up crawl by blocking images, media, stylesheets, and fonts
+    // Save memory & speed up crawl by blocking images, media, fonts, and unsafe/non-http(s) requests
     await page.setRequestInterception(true);
-    page.on("request", (req: any) => {
-      const type = req.resourceType();
-      if (["image", "media", "font"].includes(type)) {
-        req.abort();
-      } else {
-        req.continue();
+    page.on("request", async (req: any) => {
+      try {
+        const reqUrlStr = req.url();
+        let reqUrl: URL;
+        try {
+          reqUrl = new URL(reqUrlStr);
+        } catch {
+          await req.abort();
+          return;
+        }
+
+        if (reqUrl.protocol !== "http:" && reqUrl.protocol !== "https:") {
+          await req.abort();
+          return;
+        }
+
+        if (!(await isSafeUrl(reqUrl))) {
+          await req.abort();
+          return;
+        }
+
+        const type = req.resourceType();
+        if (["image", "media", "font"].includes(type)) {
+          await req.abort();
+        } else {
+          await req.continue();
+        }
+      } catch {
+        try {
+          await req.abort();
+        } catch {}
       }
     });
 
@@ -1313,9 +1445,14 @@ export async function fetchRenderedHtmlWithPuppeteer(
     );
     return "";
   } finally {
-    if (browser) {
+    if (page) {
       try {
-        await browser.close();
+        await page.close();
+      } catch {}
+    }
+    if (ownBrowser) {
+      try {
+        await ownBrowser.close();
       } catch {}
     }
   }
@@ -1341,7 +1478,7 @@ export async function scrapeWebsite(
     throw new Error(`Invalid target URL: ${targetUrl}`);
   }
 
-  if (!isSafeUrl(parsedUrl)) {
+  if (!(await isSafeUrl(parsedUrl))) {
     throw new Error(
       `Target URL '${targetUrl}' is invalid or resolves to a restricted/private network address.`,
     );
@@ -1378,105 +1515,123 @@ export async function scrapeWebsite(
   let mainPageTitle = parsedUrl.hostname;
   let mainMarkdown = "";
 
+  let sharedBrowser: any = null;
+
   // ── Tier 3 & Tier 4: Recursive Deep DOM & SPA Route Crawler ──
-  while (queue.length > 0 && visitedUrls.size < maxPages) {
-    const currentUrlStr = queue.shift()!;
-    if (visitedUrls.has(currentUrlStr)) continue;
-    visitedUrls.add(currentUrlStr);
+  try {
+    while (queue.length > 0 && visitedUrls.size < maxPages) {
+      const currentUrlStr = queue.shift()!;
+      if (visitedUrls.has(currentUrlStr)) continue;
+      visitedUrls.add(currentUrlStr);
 
-    try {
-      const currentUrlObj = new URL(currentUrlStr);
-      if (!isSafeUrl(currentUrlObj)) continue;
+      try {
+        const currentUrlObj = new URL(currentUrlStr);
+        if (!(await isSafeUrl(currentUrlObj))) continue;
 
-      logger.info(`Scraping page: ${currentUrlStr}`);
-      const response = await fetch(currentUrlStr, {
-        headers: {
-          "User-Agent":
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36 LabtoBot/2.0",
-          Accept:
-            "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
-        },
-        signal: AbortSignal.timeout(10000), // 10s timeout per page
-      });
+        logger.info(`Scraping page: ${currentUrlStr}`);
+        const response = await safeFetch(currentUrlStr, {
+          headers: {
+            "User-Agent":
+              "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36 LabtoBot/2.0",
+            Accept:
+              "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+          },
+          timeoutMs: 10000, // 10s timeout per page
+        });
 
-      if (!response.ok) continue;
+        if (!response.ok) continue;
 
-      let html = await response.text();
+        let html = await response.text();
 
-      // Detect Client-Side React/Next.js SPA or SSR Bailout
-      const isSpaBailout = isClientSideSpa(html);
+        // Detect Client-Side React/Next.js SPA or SSR Bailout
+        const isSpaBailout = isClientSideSpa(html);
 
-      if (isSpaBailout) {
-        logger.info(
-          `[Scraper] SPA / Client-Side Rendering detected on ${currentUrlStr}. Running Headless Hydration...`,
-        );
-        const hydratedHtml =
-          await fetchRenderedHtmlWithPuppeteer(currentUrlStr);
-        if (hydratedHtml && hydratedHtml.length > html.length) {
-          html = hydratedHtml;
+        if (isSpaBailout) {
+          logger.info(
+            `[Scraper] SPA / Client-Side Rendering detected on ${currentUrlStr}. Running Headless Hydration...`,
+          );
+          if (!sharedBrowser) {
+            logger.info(
+              `[Puppeteer] Launching shared headless browser for ${parsedUrl.origin}`,
+            );
+            sharedBrowser = await launchScraperBrowser();
+          }
+          const hydratedHtml = await fetchRenderedHtmlWithPuppeteer(
+            currentUrlStr,
+            sharedBrowser,
+          );
+          if (hydratedHtml && hydratedHtml.length > html.length) {
+            html = hydratedHtml;
+          }
         }
-      }
 
-      // Index current page content
-      const { products, chunksCount, pageTitle, pageMarkdown } =
-        await indexPageContent(
-          currentUrlStr,
-          html,
-          merchantId,
-          parsedUrl.origin,
-          currentUrlStr === parsedUrl.href,
-        );
+        // Index current page content
+        const { products, chunksCount, pageTitle, pageMarkdown } =
+          await indexPageContent(
+            currentUrlStr,
+            html,
+            merchantId,
+            parsedUrl.origin,
+          );
 
-      if (currentUrlStr === parsedUrl.href) {
-        mainPageTitle = pageTitle;
-        mainMarkdown = pageMarkdown;
-      }
+        if (currentUrlStr === parsedUrl.href) {
+          mainPageTitle = pageTitle;
+          mainMarkdown = pageMarkdown;
+        }
 
-      allProductsFound.push(...products);
-      totalKnowledgeChunks += chunksCount;
+        allProductsFound.push(...products);
+        totalKnowledgeChunks += chunksCount;
 
-      const currentJob = activeScrapeJobs.get(merchantId);
-      if (currentJob && currentJob.isScraping) {
-        currentJob.pagesCrawled = visitedUrls.size;
-        currentJob.lastUpdated = Date.now();
-      }
+        const currentJob = activeScrapeJobs.get(merchantId);
+        if (currentJob && currentJob.isScraping) {
+          currentJob.pagesCrawled = visitedUrls.size;
+          currentJob.lastUpdated = Date.now();
+        }
 
-      // Discover internal links from current page
-      const $ = cheerio.load(html);
-      $("a[href]").each((_, el) => {
-        const href = $(el).attr("href");
-        if (
-          href &&
-          !href.startsWith("#") &&
-          !href.startsWith("mailto:") &&
-          !href.startsWith("tel:") &&
-          !href.startsWith("javascript:")
-        ) {
-          try {
-            const nextUrl = new URL(href, parsedUrl.origin);
-            if (
-              nextUrl.hostname === parsedUrl.hostname &&
-              !visitedUrls.has(nextUrl.href) &&
-              !queue.includes(nextUrl.href)
-            ) {
+        // Discover internal links from current page
+        const $ = cheerio.load(html);
+        $("a[href]").each((_, el) => {
+          const href = $(el).attr("href");
+          if (
+            href &&
+            !href.startsWith("#") &&
+            !href.startsWith("mailto:") &&
+            !href.startsWith("tel:") &&
+            !href.startsWith("javascript:")
+          ) {
+            try {
+              const nextUrl = new URL(href, parsedUrl.origin);
               if (
-                !nextUrl.pathname.match(
-                  /\.(png|jpg|jpeg|gif|svg|pdf|zip|css|js|woff|woff2)$/i,
-                )
+                nextUrl.hostname === parsedUrl.hostname &&
+                !visitedUrls.has(nextUrl.href) &&
+                !queue.includes(nextUrl.href)
               ) {
-                queue.push(nextUrl.href);
+                if (
+                  !nextUrl.pathname.match(
+                    /\.(png|jpg|jpeg|gif|svg|pdf|zip|css|js|woff|woff2)$/i,
+                  )
+                ) {
+                  queue.push(nextUrl.href);
+                }
               }
-            }
-          } catch {}
-        }
-      });
-    } catch (err) {
-      logger.error(`Error scraping page ${currentUrlStr}:`, err);
+            } catch {}
+          }
+        });
+      } catch (err) {
+        logger.error(`Error scraping page ${currentUrlStr}:`, err);
+      }
+    }
+  } finally {
+    if (sharedBrowser) {
+      try {
+        await sharedBrowser.close();
+      } catch {}
     }
   }
 
   // Create Master Site Index Chunk for comprehensive site-wide awareness
   try {
+    const masterIndexUrl = `${parsedUrl.origin}/#site-master-index`;
     const siteMapOverview =
       `[Site Master Index: ${parsedUrl.hostname}]\nWebsite Title: ${mainPageTitle}\nTotal Indexed Pages (${visitedUrls.size}):\n` +
       Array.from(visitedUrls)
@@ -1492,23 +1647,38 @@ export async function scrapeWebsite(
             .join("\n")
         : "");
 
-    const indexChunk = await (prisma as any).knowledgeChunk.create({
-      data: {
-        merchantId,
-        url: `${parsedUrl.origin}/#site-master-index`,
-        content: siteMapOverview,
-      },
-    });
-    totalKnowledgeChunks++;
+    let emb: number[] | null = null;
+    try {
+      const generated = await generateEmbedding(siteMapOverview);
+      if (generated && generated.some((v) => v !== 0)) {
+        emb = generated;
+      }
+    } catch {}
 
-    const emb = await generateEmbedding(siteMapOverview);
-    if (emb && emb.some((v) => v !== 0)) {
-      await prisma.$executeRawUnsafe(
-        `UPDATE "KnowledgeChunk" SET embedding = $1::vector WHERE id = $2`,
-        `[${emb.join(",")}]`,
-        indexChunk.id,
+    await prisma.$transaction(async (tx) => {
+      await tx.$executeRawUnsafe(
+        `DELETE FROM "KnowledgeChunk" WHERE "merchantId" = $1 AND "url" = $2`,
+        merchantId,
+        masterIndexUrl,
       );
-    }
+
+      const indexChunk = await (tx as any).knowledgeChunk.create({
+        data: {
+          merchantId,
+          url: masterIndexUrl,
+          content: siteMapOverview,
+        },
+      });
+      totalKnowledgeChunks++;
+
+      if (emb) {
+        await tx.$executeRawUnsafe(
+          `UPDATE "KnowledgeChunk" SET embedding = $1::vector WHERE id = $2`,
+          `[${emb.join(",")}]`,
+          indexChunk.id,
+        );
+      }
+    });
   } catch (err) {
     logger.error("Failed to generate site master index chunk:", err);
   }
@@ -1541,16 +1711,16 @@ export async function scrapeSingleUrl(targetUrl: string, merchantId: string) {
     throw new Error(`Invalid URL: ${targetUrl}`);
   }
 
-  if (!isSafeUrl(parsedUrl)) {
+  if (!(await isSafeUrl(parsedUrl))) {
     throw new Error("Target URL resolves to a restricted/private address.");
   }
 
-  const response = await fetch(parsedUrl.href, {
+  const response = await safeFetch(parsedUrl.href, {
     headers: {
       "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) LabtoBot/2.0",
       Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
     },
-    signal: AbortSignal.timeout(12000),
+    timeoutMs: 12000,
   });
 
   if (!response.ok) {
@@ -1575,7 +1745,6 @@ export async function scrapeSingleUrl(targetUrl: string, merchantId: string) {
     html,
     merchantId,
     parsedUrl.origin,
-    false,
   );
 }
 
@@ -1623,8 +1792,26 @@ export interface ScrapeJobStatus {
 }
 
 const activeScrapeJobs = new Map<string, ScrapeJobStatus>();
+const SCRAPE_JOB_EVICTION_TTL_MS = 10 * 60 * 1000;
+
+function scheduleScrapeJobEviction(merchantId: string, finishedAt: number) {
+  setTimeout(() => {
+    const job = activeScrapeJobs.get(merchantId);
+    if (job && !job.isScraping && job.lastUpdated <= finishedAt) {
+      activeScrapeJobs.delete(merchantId);
+    }
+  }, SCRAPE_JOB_EVICTION_TTL_MS).unref();
+}
 
 export function getScrapeStatus(merchantId: string): ScrapeJobStatus {
+  const job = activeScrapeJobs.get(merchantId);
+  if (
+    job &&
+    !job.isScraping &&
+    Date.now() - job.lastUpdated > SCRAPE_JOB_EVICTION_TTL_MS
+  ) {
+    activeScrapeJobs.delete(merchantId);
+  }
   return (
     activeScrapeJobs.get(merchantId) || {
       isScraping: false,
@@ -1687,6 +1874,7 @@ export function triggerBackgroundCrawl(
         );
       }
     }
+    const finishedAt = Date.now();
     activeScrapeJobs.set(merchantId, {
       isScraping: false,
       domain: primaryDomain,
@@ -1694,12 +1882,14 @@ export function triggerBackgroundCrawl(
       maxPages: jobStatus.maxPages,
       status: "completed",
       startTime: jobStatus.startTime,
-      lastUpdated: Date.now(),
+      lastUpdated: finishedAt,
     });
+    scheduleScrapeJobEviction(merchantId, finishedAt);
     logger.info(
       `[BackgroundScraper] Persistent background crawl completed for merchant ${merchantId}`,
     );
   })().catch((err) => {
+    const failedAt = Date.now();
     activeScrapeJobs.set(merchantId, {
       isScraping: false,
       domain: primaryDomain,
@@ -1707,8 +1897,9 @@ export function triggerBackgroundCrawl(
       maxPages: jobStatus.maxPages,
       status: "failed",
       startTime: jobStatus.startTime,
-      lastUpdated: Date.now(),
+      lastUpdated: failedAt,
     });
+    scheduleScrapeJobEviction(merchantId, failedAt);
     logger.error(`[BackgroundScraper] Crawl job failed:`, err);
   });
 
