@@ -32,6 +32,16 @@ export async function seedAdmin(targetEmail?: string, password?: string) {
           err?.message,
         );
       }
+      existingUser = await prisma.user.findUnique({
+        where: { email: adminEmail },
+      });
+    }
+
+    if (!existingUser) {
+      logger.warn(
+        `User ${adminEmail} not found and no password provided to create account. Skipping admin promotion.`,
+      );
+      return;
     }
 
     // Ensure emailVerified is true, role is ADMIN, planTier is ENTERPRISE
