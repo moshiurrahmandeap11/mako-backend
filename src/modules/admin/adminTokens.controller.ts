@@ -11,43 +11,32 @@ export async function getAdminTokenUsage(
   try {
     const [totalTokensAgg, topConsumers, totalMessages] = await Promise.all([
       prisma.message.aggregate({ _sum: { tokensUsed: true } }),
-      prisma.user.findMany({
-        take: 10,
-        select: {
-          id: true,
-          name: true,
-          email: true,
-          planTier: true,
-          _count: { select: { conversations: true } },
-        },
-      }),
+      prisma.$queryRaw<
+        Array<{
+          id: string;
+          name: string;
+          email: string;
+          planTier: string;
+          messageCount: number;
+          tokensUsed: number;
+        }>
+      >`
+        SELECT
+          u.id,
+          u.name,
+          u.email,
+          u."planTier"::text AS "planTier",
+          COUNT(m.id)::int AS "messageCount",
+          COALESCE(NULLIF(SUM(m."tokensUsed"), 0), COUNT(m.id) * 180)::int AS "tokensUsed"
+        FROM "Merchant" u
+        LEFT JOIN "Conversation" c ON c."merchantId" = u.id
+        LEFT JOIN "Message" m ON m."conversationId" = c.id
+        GROUP BY u.id, u.name, u.email, u."planTier"
+        ORDER BY "tokensUsed" DESC
+        LIMIT 10
+      `,
       prisma.message.count(),
     ]);
-
-    const consumersWithStats = await Promise.all(
-      topConsumers.map(async (u) => {
-        const msgCount = await prisma.message.count({
-          where: { conversation: { merchantId: u.id } },
-        });
-        const tokenSum = await prisma.message.aggregate({
-          where: { conversation: { merchantId: u.id } },
-          _sum: { tokensUsed: true },
-        });
-        return {
-          id: u.id,
-          name: u.name,
-          email: u.email,
-          planTier: u.planTier,
-          messageCount: msgCount,
-          tokensUsed:
-            tokenSum._sum && tokenSum._sum.tokensUsed
-              ? tokenSum._sum.tokensUsed
-              : msgCount * 180,
-        };
-      }),
-    );
-
-    consumersWithStats.sort((a, b) => b.tokensUsed - a.tokensUsed);
 
     const totalTokens =
       totalTokensAgg._sum && totalTokensAgg._sum.tokensUsed
@@ -57,7 +46,7 @@ export async function getAdminTokenUsage(
     res.json({
       totalTokens,
       totalMessages,
-      topConsumers: consumersWithStats,
+      topConsumers,
       estimatedCostUsd: Number(((totalTokens / 1_000_000) * 0.15).toFixed(4)),
     });
   } catch (error) {
