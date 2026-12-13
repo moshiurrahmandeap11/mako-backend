@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "preact/hooks";
-import { ProductCard, WidgetAPI, WidgetConfig } from "./api";
+import { ChatSource, ProductCard, WidgetAPI, WidgetConfig } from "./api";
 import { initAutoAddWatcher, requestAddToCart } from "./cartBridge";
 
 interface ChatWidgetProps {
@@ -12,6 +12,7 @@ interface MessageItem {
   sender: "user" | "bot";
   text: string;
   products?: ProductCard[];
+  sources?: ChatSource[];
   thoughts?: string[];
   thinkingSeconds?: number;
   time: string;
@@ -825,6 +826,12 @@ export function ChatWidget({ api }: ChatWidgetProps) {
       startBufferDrain();
     };
 
+    const onSources = (sources: ChatSource[]) => {
+      setMessages((prev) =>
+        prev.map((m) => (m.id === botMsgId ? { ...m, sources } : m)),
+      );
+    };
+
     const onDone = (res: any) => {
       if (streamTimer) {
         clearInterval(streamTimer);
@@ -843,6 +850,10 @@ export function ChatWidget({ api }: ChatWidgetProps) {
                 ...m,
                 text: res.reply || m.text,
                 products: res.products,
+                sources:
+                  res.sources && res.sources.length > 0
+                    ? res.sources
+                    : m.sources,
                 thoughts:
                   res.thoughts && res.thoughts.length > 0
                     ? res.thoughts
@@ -984,6 +995,10 @@ export function ChatWidget({ api }: ChatWidgetProps) {
       onToken,
       onDone,
       onError,
+      undefined,
+      undefined,
+      undefined,
+      onSources,
     );
   };
 
@@ -1749,6 +1764,63 @@ export function ChatWidget({ api }: ChatWidgetProps) {
                       })}
                     </div>
                   )}
+
+                  {/* Source Citation Pills */}
+                  {msg.sender === "bot" &&
+                    msg.sources &&
+                    msg.sources.length > 0 && (
+                      <div
+                        style={{
+                          display: "flex",
+                          flexWrap: "wrap",
+                          gap: "6px",
+                          marginTop: "6px",
+                          maxWidth: "92%",
+                        }}
+                      >
+                        {msg.sources.map((src, sIdx) => {
+                          let safeUrl = "";
+                          try {
+                            const parsed = new URL(src.url);
+                            if (
+                              parsed.protocol === "http:" ||
+                              parsed.protocol === "https:"
+                            ) {
+                              safeUrl = parsed.href;
+                            }
+                          } catch {}
+                          if (!safeUrl) return null;
+                          return (
+                            <a
+                              key={`${safeUrl}_${sIdx}`}
+                              href={safeUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              title={safeUrl}
+                              style={{
+                                display: "inline-flex",
+                                alignItems: "center",
+                                gap: "4px",
+                                padding: "3px 8px",
+                                borderRadius: "9999px",
+                                backgroundColor: "#f8fafc",
+                                border: "1px solid #e2e8f0",
+                                color: "#334155",
+                                fontSize: "11px",
+                                fontWeight: "500",
+                                textDecoration: "none",
+                                maxWidth: "200px",
+                                overflow: "hidden",
+                                textOverflow: "ellipsis",
+                                whiteSpace: "nowrap",
+                              }}
+                            >
+                              {src.title || safeUrl}
+                            </a>
+                          );
+                        })}
+                      </div>
+                    )}
 
                   {/* Timestamp under Bot Bubble */}
                   {msg.sender === "bot" && (
