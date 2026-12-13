@@ -1118,24 +1118,72 @@ async function indexPageContent(
     });
   }
 
-  // 3. Extract Knowledge Headings, Semantic Containers, Paragraphs, and Clickable Links
+  // 3. Extract Knowledge in Document Order (Headings, Paragraphs, Lists, Code, Pricing/Plan Cards)
   const headings: string[] = [];
-  $("h1, h2, h3, h4, h5, h6").each((_, el) => {
-    const text = $(el).text().trim().replace(/\s+/g, " ");
-    if (text && text.length > 2) headings.push(`### ${text}`);
-  });
-
   const contentBlocks: string[] = [];
   const seenBlockTexts = new Set<string>();
+  const orderedBlocks: string[] = [];
 
-  // Deep Semantic Container Traversal across modern SPAs & static sites
-  $(
-    'p, li, blockquote, [data-description], dd, dt, table tr, td, th, div[class*="desc" i], div[class*="detail" i], div[class*="spec" i], div[class*="feature" i], div[class*="content" i], div[class*="faq" i], div[class*="policy" i], section p, article p',
-  ).each((_, el) => {
+  // Clone body without script/style/noscript/svg for clean main-content extraction
+  const $contentRoot = $("main").length > 0 ? $("main").first().clone() : $("body").clone();
+  $contentRoot.find("script, style, noscript, svg, nav").remove();
+
+  $contentRoot
+    .find(
+      "h1, h2, h3, h4, h5, h6, p, li, pre, code, blockquote, dd, dt, tr",
+    )
+    .each((_, el) => {
+      const tag = ((el as any).tagName || "").toLowerCase();
+      // Skip nested elements whose parent in this selector already captured them cleanly, except headings/code
+      if (tag === "code" && $(el).parent().is("pre")) return;
+      const rawText = $(el).text().trim().replace(/\s+/g, " ");
+      if (!rawText) return;
+
+      if (/^h[1-6]$/.test(tag)) {
+        if (rawText.length > 1) {
+          const line = `### ${rawText}`;
+          headings.push(line);
+          if (!seenBlockTexts.has(rawText.toLowerCase())) {
+            seenBlockTexts.add(rawText.toLowerCase());
+            orderedBlocks.push(line);
+          }
+        }
+        return;
+      }
+
+      if (tag === "pre" || tag === "code") {
+        if (rawText.length >= 4 && !seenBlockTexts.has(rawText.toLowerCase())) {
+          seenBlockTexts.add(rawText.toLowerCase());
+          const codeBlock = `\`${rawText}\``;
+          contentBlocks.push(codeBlock);
+          orderedBlocks.push(codeBlock);
+        }
+        return;
+      }
+
+      if (rawText.length >= 2 && !seenBlockTexts.has(rawText.toLowerCase())) {
+        seenBlockTexts.add(rawText.toLowerCase());
+        contentBlocks.push(rawText);
+        orderedBlocks.push(rawText);
+      }
+    });
+
+  // Also capture leaf pricing/badge spans/divs (e.g. "$2", "/month", "10,000 AI Smart Credits") missed by <p>/<li>
+  $contentRoot.find("span, div, strong, b").each((_, el) => {
+    if ($(el).children().length > 0) return;
     const text = $(el).text().trim().replace(/\s+/g, " ");
-    if (text && text.length > 12 && !seenBlockTexts.has(text.toLowerCase())) {
+    if (
+      text.length >= 2 &&
+      text.length <= 200 &&
+      !seenBlockTexts.has(text.toLowerCase()) &&
+      (/(\$|€|£|BDT|credits?|month|year|free|starter|pro|enterprise|lifetime|onetime)/i.test(
+        text,
+      ) ||
+        /\d/.test(text))
+    ) {
       seenBlockTexts.add(text.toLowerCase());
       contentBlocks.push(text);
+      orderedBlocks.push(text);
     }
   });
 
@@ -1158,22 +1206,22 @@ async function indexPageContent(
   });
   const pageLinks = Array.from(pageLinksSet).slice(0, 40);
 
-  const headerPrefix = `# Page Title: ${pageTitle}\nPage URL: ${currentUrlStr}\n${metaDescription ? `Description: ${metaDescription}\n` : ""}`;
+  const headerPrefix = `# ${pageTitle} (${currentUrlStr})\n`;
   const linksSection =
     pageLinks.length > 0
       ? `\n\n### Page Links & Navigation:\n${pageLinks.join("\n")}`
       : "";
-  const pageMarkdown = `${headerPrefix}\n\n${headings.join("\n")}\n\n${contentBlocks.slice(0, 30).join("\n\n")}${linksSection}`;
+  const pageMarkdown = `${headerPrefix}${metaDescription ? `Description: ${metaDescription}\n` : ""}\n${orderedBlocks.slice(0, 60).join("\n\n")}${linksSection}`;
 
-  // 4. Save Granular Structured Chunks (~380-450 chars) to KnowledgeChunk with vector embeddings
+  // 4. Save Rich Document-Order Chunks (~900 chars) to KnowledgeChunk with vector embeddings
   const chunkPayloads: Array<{ content: string; embedding: number[] | null }> =
     [];
-  let currentChunk = `${headerPrefix}\n\n`;
-  const elementsToChunk = [...headings, ...contentBlocks, ...pageLinks];
+  let currentChunk = `${headerPrefix}${metaDescription ? `Description: ${metaDescription}\n` : ""}\n`;
+  const elementsToChunk = [...orderedBlocks, ...pageLinks];
 
   for (const el of elementsToChunk) {
-    currentChunk += el + "\n\n";
-    if (currentChunk.length >= 380) {
+    currentChunk += el + "\n";
+    if (currentChunk.length >= 900) {
       const content = currentChunk.trim();
       let embedding: number[] | null = null;
       try {
@@ -1183,7 +1231,7 @@ async function indexPageContent(
         }
       } catch {}
       chunkPayloads.push({ content, embedding });
-      currentChunk = `${headerPrefix}\n\n`;
+      currentChunk = `${headerPrefix}\n`;
     }
   }
 
@@ -1308,6 +1356,20 @@ export function isClientSideSpa(html: string): boolean {
     html.includes('data-dgst="BAILOUT')
   ) {
     return true;
+  }
+
+  // Check for Next.js App Router / SPA shells where <main> has minimal rendered text
+  const mainMatch = html.match(/<main\b[^>]*>([\s\S]*?)<\/main>/i);
+  if (mainMatch) {
+    const mainText = mainMatch[1]
+      .replace(/<script[\s\S]*?<\/script>/gi, "")
+      .replace(/<style[\s\S]*?<\/style>/gi, "")
+      .replace(/<[^>]+>/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (mainText.length < 200) {
+      return true;
+    }
   }
 
   // Check for common SPA root container tags (React, Vite, Next.js, Vue)
