@@ -76,9 +76,7 @@ export class KeyRotator {
       rateLimitedKeys: 0,
       keys: clients.map((c, idx) => ({
         index: idx + 1,
-        keyPrefix: c.key
-          ? `${c.key.slice(0, Math.min(8, c.key.length))}...${c.key.slice(-4)}`
-          : "N/A",
+        keyPrefix: c.key ? "Configured (hidden)" : "N/A",
         status: "Active & Ready",
         isRateLimited: false,
         errorCount: 0,
@@ -128,11 +126,11 @@ export class KeyRotator {
 
     const attempts = this.groqClients.length;
     for (let i = 0; i < attempts; i++) {
-      const { client, key } = this.groqClients[this.groqIndex];
+      const { client } = this.groqClients[this.groqIndex];
       this.groqIndex = (this.groqIndex + 1) % this.groqClients.length;
 
       try {
-        const targetModel = "openai/gpt-oss-120b";
+        const targetModel = model || "openai/gpt-oss-120b";
         const completion = await client.chat.completions.create(
           {
             model: targetModel,
@@ -150,7 +148,7 @@ export class KeyRotator {
         const isRateLimit =
           error?.status === 429 || error?.message?.includes("429");
         logger.warn(
-          `[KeyRotator] Groq key (${key.substring(0, 10)}...) failed ${
+          `[KeyRotator] Groq key #${i + 1} failed ${
             isRateLimit ? "(429 Rate Limit)" : ""
           }. Retrying with next key in pool...`,
         );
@@ -162,6 +160,57 @@ export class KeyRotator {
     }
 
     throw new Error("All Groq API keys failed");
+  }
+
+  private buildGeminiPayloadMessages(messages: any[]): {
+    systemText: string;
+    contents: any[];
+  } {
+    const toParts = (content: any): any[] => {
+      if (typeof content === "string") {
+        return [{ text: content }];
+      }
+      if (Array.isArray(content)) {
+        const parts: any[] = [];
+        for (const item of content) {
+          if (item?.type === "text" && item.text) {
+            parts.push({ text: item.text });
+          } else if (item?.type === "image_url" && item.image_url?.url) {
+            const url = String(item.image_url.url);
+            const dataMatch = url.match(/^data:([^;]+);base64,(.+)$/);
+            if (dataMatch) {
+              parts.push({
+                inlineData: {
+                  mimeType: dataMatch[1],
+                  data: dataMatch[2],
+                },
+              });
+            } else {
+              parts.push({ text: `[Image URL: ${url}]` });
+            }
+          }
+        }
+        return parts.length > 0 ? parts : [{ text: "" }];
+      }
+      return [{ text: String(content || "") }];
+    };
+
+    let systemText = "";
+    const contents: any[] = [];
+    for (const msg of messages) {
+      if (msg.role === "system") {
+        const text =
+          typeof msg.content === "string"
+            ? msg.content
+            : String(msg.content || "");
+        systemText += (systemText ? "\n\n" : "") + text;
+      } else if (msg.role === "user") {
+        contents.push({ role: "user", parts: toParts(msg.content) });
+      } else if (msg.role === "assistant") {
+        contents.push({ role: "model", parts: toParts(msg.content) });
+      }
+    }
+    return { systemText, contents };
   }
 
   /**
@@ -178,21 +227,10 @@ export class KeyRotator {
     }
 
     const validModels = ["gemini-1.5-flash", "gemini-2.0-flash"];
+    const { systemText, contents } = this.buildGeminiPayloadMessages(messages);
 
-    // Convert standard OpenAI messages to Google Generative format
-    let systemText = "";
-    const contents: any[] = [];
-    for (const msg of messages) {
-      if (msg.role === "system") {
-        systemText += (systemText ? "\n\n" : "") + (msg.content || "");
-      } else if (msg.role === "user") {
-        contents.push({ role: "user", parts: [{ text: msg.content || "" }] });
-      } else if (msg.role === "assistant") {
-        contents.push({ role: "model", parts: [{ text: msg.content || "" }] });
-      }
-    }
-
-    for (const currentModel of validModels) {
+    for (let idx = 0; idx < validModels.length; idx++) {
+      const currentModel = validModels[idx];
       const key = geminiKeys[this.geminiIndex];
       this.geminiIndex = (this.geminiIndex + 1) % geminiKeys.length;
 
@@ -233,7 +271,7 @@ export class KeyRotator {
         }
       } catch (error: any) {
         logger.warn(
-          `[KeyRotator] Gemini key (${key.substring(0, 10)}...) model ${currentModel} error: ${error.message || error}`,
+          `[KeyRotator] Gemini key #${idx + 1} model ${currentModel} error: ${error.message || error}`,
         );
       }
     }
@@ -255,7 +293,7 @@ export class KeyRotator {
 
     const attempts = this.openRouterClients.length;
     for (let i = 0; i < attempts; i++) {
-      const { client, key } = this.openRouterClients[this.openRouterIndex];
+      const { client } = this.openRouterClients[this.openRouterIndex];
       this.openRouterIndex =
         (this.openRouterIndex + 1) % this.openRouterClients.length;
 
@@ -277,7 +315,7 @@ export class KeyRotator {
         const isRateLimit =
           error?.status === 429 || error?.message?.includes("429");
         logger.warn(
-          `[KeyRotator] OpenRouter key (${key.substring(0, 10)}...) failed ${
+          `[KeyRotator] OpenRouter key #${i + 1} failed ${
             isRateLimit ? "(429 Rate Limit)" : ""
           }. Retrying with next key in pool...`,
         );
@@ -306,7 +344,7 @@ export class KeyRotator {
 
     const attempts = this.anthropicClients.length;
     for (let i = 0; i < attempts; i++) {
-      const { client, key } = this.anthropicClients[this.anthropicIndex];
+      const { client } = this.anthropicClients[this.anthropicIndex];
       this.anthropicIndex =
         (this.anthropicIndex + 1) % this.anthropicClients.length;
 
@@ -333,7 +371,7 @@ export class KeyRotator {
         const isRateLimit =
           error?.status === 429 || error?.message?.includes("429");
         logger.warn(
-          `[KeyRotator] Anthropic key (${key.substring(0, 10)}...) failed ${
+          `[KeyRotator] Anthropic key #${i + 1} failed ${
             isRateLimit ? "(429 Rate Limit)" : ""
           }. Retrying with next key...`,
         );
@@ -362,11 +400,11 @@ export class KeyRotator {
 
     const attempts = this.groqClients.length;
     for (let i = 0; i < attempts; i++) {
-      const { client, key } = this.groqClients[this.groqIndex];
+      const { client } = this.groqClients[this.groqIndex];
       this.groqIndex = (this.groqIndex + 1) % this.groqClients.length;
 
       try {
-        const targetModel = "openai/gpt-oss-120b";
+        const targetModel = model || "openai/gpt-oss-120b";
         const stream = await client.chat.completions.create(
           {
             model: targetModel,
@@ -393,7 +431,7 @@ export class KeyRotator {
         const isRateLimit =
           error?.status === 429 || error?.message?.includes("429");
         logger.warn(
-          `[KeyRotator] Groq stream key (${key.substring(0, 10)}...) failed ${
+          `[KeyRotator] Groq stream key #${i + 1} failed ${
             isRateLimit ? "(429 Rate Limit)" : ""
           }. Retrying with next key in pool...`,
         );
@@ -422,20 +460,10 @@ export class KeyRotator {
     }
 
     const validModels = ["gemini-1.5-flash", "gemini-2.0-flash"];
+    const { systemText, contents } = this.buildGeminiPayloadMessages(messages);
 
-    let systemText = "";
-    const contents: any[] = [];
-    for (const msg of messages) {
-      if (msg.role === "system") {
-        systemText += (systemText ? "\n\n" : "") + (msg.content || "");
-      } else if (msg.role === "user") {
-        contents.push({ role: "user", parts: [{ text: msg.content || "" }] });
-      } else if (msg.role === "assistant") {
-        contents.push({ role: "model", parts: [{ text: msg.content || "" }] });
-      }
-    }
-
-    for (const currentModel of validModels) {
+    for (let idx = 0; idx < validModels.length; idx++) {
+      const currentModel = validModels[idx];
       const key = geminiKeys[this.geminiIndex];
       this.geminiIndex = (this.geminiIndex + 1) % geminiKeys.length;
 
@@ -465,34 +493,38 @@ export class KeyRotator {
           const decoder = new TextDecoder();
           let buffer = "";
 
-          while (true) {
-            const { done, value } = await reader.read();
-            if (done) break;
-            buffer += decoder.decode(value, { stream: true });
-            const lines = buffer.split("\n");
-            buffer = lines.pop() || "";
+          try {
+            while (true) {
+              const { done, value } = await reader.read();
+              if (done) break;
+              buffer += decoder.decode(value, { stream: true });
+              const lines = buffer.split("\n");
+              buffer = lines.pop() || "";
 
-            for (const line of lines) {
-              if (line.startsWith("data: ")) {
-                const jsonStr = line.slice(6).trim();
-                if (jsonStr) {
-                  try {
-                    const parsed = JSON.parse(jsonStr);
-                    const candidate = parsed.candidates?.[0];
-                    const parts = candidate?.content?.parts || [];
-                    const textParts = parts.filter(
-                      (p: any) => p.text && !p.thought,
-                    );
-                    for (const p of textParts) {
-                      if (p.text) {
-                        fullContent += p.text;
-                        onChunk(p.text);
+              for (const line of lines) {
+                if (line.startsWith("data: ")) {
+                  const jsonStr = line.slice(6).trim();
+                  if (jsonStr) {
+                    try {
+                      const parsed = JSON.parse(jsonStr);
+                      const candidate = parsed.candidates?.[0];
+                      const parts = candidate?.content?.parts || [];
+                      const textParts = parts.filter(
+                        (p: any) => p.text && !p.thought,
+                      );
+                      for (const p of textParts) {
+                        if (p.text) {
+                          fullContent += p.text;
+                          onChunk(p.text);
+                        }
                       }
-                    }
-                  } catch {}
+                    } catch {}
+                  }
                 }
               }
             }
+          } finally {
+            reader.releaseLock();
           }
 
           if (fullContent) {
@@ -502,7 +534,7 @@ export class KeyRotator {
         }
       } catch (error: any) {
         logger.warn(
-          `[KeyRotator] Gemini stream key (${key.substring(0, 10)}...) model ${currentModel} error: ${error.message || error}`,
+          `[KeyRotator] Gemini stream key #${idx + 1} model ${currentModel} error: ${error.message || error}`,
         );
       }
     }
@@ -534,7 +566,7 @@ export class KeyRotator {
 
     const attempts = this.openRouterClients.length;
     for (let i = 0; i < attempts; i++) {
-      const { client, key } = this.openRouterClients[this.openRouterIndex];
+      const { client } = this.openRouterClients[this.openRouterIndex];
       this.openRouterIndex =
         (this.openRouterIndex + 1) % this.openRouterClients.length;
 
@@ -565,7 +597,7 @@ export class KeyRotator {
         const isRateLimit =
           error?.status === 429 || error?.message?.includes("429");
         logger.warn(
-          `[KeyRotator] OpenRouter stream key (${key.substring(0, 10)}...) failed ${
+          `[KeyRotator] OpenRouter stream key #${i + 1} failed ${
             isRateLimit ? "(429 Rate Limit)" : ""
           }. Retrying with next key in pool...`,
         );
@@ -595,7 +627,7 @@ export class KeyRotator {
 
     const attempts = this.anthropicClients.length;
     for (let i = 0; i < attempts; i++) {
-      const { client, key } = this.anthropicClients[this.anthropicIndex];
+      const { client } = this.anthropicClients[this.anthropicIndex];
       this.anthropicIndex =
         (this.anthropicIndex + 1) % this.anthropicClients.length;
 
@@ -623,7 +655,7 @@ export class KeyRotator {
         const isRateLimit =
           error?.status === 429 || error?.message?.includes("429");
         logger.warn(
-          `[KeyRotator] Anthropic stream key (${key.substring(0, 10)}...) failed ${
+          `[KeyRotator] Anthropic stream key #${i + 1} failed ${
             isRateLimit ? "(429 Rate Limit)" : ""
           }. Retrying with next key...`,
         );
