@@ -2,7 +2,7 @@ import cron from 'node-cron';
 import { prisma } from '../config/db';
 import { logger } from '../utils/logger';
 import { scrapeWebsite } from '../services/scraper.service';
-import { getPlanConfig, CREDITS_PER_MESSAGE } from '../config/pricing';
+import { getPlanConfig, getBillingPeriodStart, isUnlimitedCredits, CREDITS_PER_MESSAGE } from '../config/pricing';
 
 export function initCronJobs() {
   logger.info('Initializing background cron jobs...');
@@ -47,10 +47,10 @@ export function initCronJobs() {
   cron.schedule('5 0 1 * *', async () => {
     logger.info('CRON: Executing monthly AI Smart Credit Rollover calculation...');
     try {
-      // Calculate date range for previous month
+      // Calculate date range for previous month in UTC
       const now = new Date();
-      const prevMonthStart = new Date(now.getFullYear(), now.getMonth() - 1, 1);
-      const prevMonthEnd = new Date(now.getFullYear(), now.getMonth(), 1);
+      const prevMonthStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1, 0, 0, 0, 0));
+      const prevMonthEnd = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1, 0, 0, 0, 0));
 
       const merchants = await prisma.user.findMany({
         select: {
@@ -62,44 +62,48 @@ export function initCronJobs() {
       });
 
       for (const m of merchants) {
-        const plan = getPlanConfig(m.planTier);
+        try {
+          const plan = getPlanConfig(m.planTier);
 
-        if (!plan.rolloverEnabled || m.planTier === 'FREE' || m.planTier === 'ENTERPRISE') {
-          // Free plan resets rollover
-          if (m.rolloverCredits > 0) {
-            await prisma.user.update({
-              where: { id: m.id },
-              data: { rolloverCredits: 0 },
-            });
+          if (!plan.rolloverEnabled || m.planTier === 'FREE' || m.planTier === 'ENTERPRISE') {
+            // Free plan resets rollover
+            if (m.rolloverCredits > 0) {
+              await prisma.user.update({
+                where: { id: m.id },
+                data: { rolloverCredits: 0 },
+              });
+            }
+            continue;
           }
-          continue;
-        }
 
-        // Count messages processed in previous month
-        const prevMessagesCount = await prisma.message.count({
-          where: {
-            conversation: { merchantId: m.id },
-            createdAt: {
-              gte: prevMonthStart,
-              lt: prevMonthEnd,
+          // Count messages processed in previous month
+          const prevMessagesCount = await prisma.message.count({
+            where: {
+              conversation: { merchantId: m.id },
+              createdAt: {
+                gte: prevMonthStart,
+                lt: prevMonthEnd,
+              },
             },
-          },
-        });
+          });
 
-        const prevUsedCredits = prevMessagesCount * CREDITS_PER_MESSAGE;
-        const prevUnusedFromGrant = Math.max(0, plan.monthlyCredits - prevUsedCredits);
+          const prevUsedCredits = prevMessagesCount * CREDITS_PER_MESSAGE;
+          const prevUnusedFromGrant = Math.max(0, plan.monthlyCredits - prevUsedCredits);
 
-        // Cap maximum accumulated rollover at 100,000 credits to protect infrastructure
-        const newRolloverBalance = Math.min(100000, (m.rolloverCredits || 0) + prevUnusedFromGrant);
+          // Cap maximum accumulated rollover at 100,000 credits to protect infrastructure
+          const newRolloverBalance = Math.min(100000, (m.rolloverCredits || 0) + prevUnusedFromGrant);
 
-        await prisma.user.update({
-          where: { id: m.id },
-          data: { rolloverCredits: newRolloverBalance },
-        });
+          await prisma.user.update({
+            where: { id: m.id },
+            data: { rolloverCredits: newRolloverBalance },
+          });
 
-        logger.info(
-          `CRON [Rollover]: Merchant ${m.email} (${m.planTier}) rolled over +${prevUnusedFromGrant} credits (New Rollover Bank: ${newRolloverBalance.toLocaleString()})`
-        );
+          logger.info(
+            `CRON [Rollover]: Merchant ${m.email} (${m.planTier}) rolled over +${prevUnusedFromGrant} credits (New Rollover Bank: ${newRolloverBalance.toLocaleString()})`
+          );
+        } catch (merchantErr) {
+          logger.error(`CRON [Rollover]: Failed processing merchant ${m.id}:`, merchantErr);
+        }
       }
       logger.info('CRON: Monthly Credit Rollover calculation finished.');
     } catch (err) {
@@ -113,10 +117,6 @@ export function initCronJobs() {
   cron.schedule('0 9 * * *', async () => {
     logger.info('CRON: Checking monthly AI Smart Credit quotas for all merchants...');
     try {
-      const startOfMonth = new Date();
-      startOfMonth.setDate(1);
-      startOfMonth.setHours(0, 0, 0, 0);
-
       const merchants = await prisma.user.findMany({
         select: {
           id: true,
@@ -133,65 +133,68 @@ export function initCronJobs() {
       });
 
       const { sendQuotaWarningEmail, sendQuotaExceededEmail } = await import('../utils/email');
-      const { getBillingPeriodStart } = await import('../config/pricing');
 
       for (const m of merchants) {
-        const plan = getPlanConfig(m.planTier);
-        if (plan.monthlyCredits === Infinity || m.planTier === 'ENTERPRISE') continue;
+        try {
+          const plan = getPlanConfig(m.planTier);
+          if (isUnlimitedCredits(plan.monthlyCredits) || m.planTier === 'ENTERPRISE') continue;
 
-        const cycleStart = getBillingPeriodStart({
-          planTier: m.planTier,
-          createdAt: m.createdAt,
-          subscriptionStart: m.subscriptionStart,
-        });
+          const cycleStart = getBillingPeriodStart({
+            planTier: m.planTier,
+            createdAt: m.createdAt,
+            subscriptionStart: m.subscriptionStart,
+          });
 
-        const totalAllowedCredits = plan.monthlyCredits + (m.rolloverCredits || 0) + (m.extraCredits || 0);
+          const totalAllowedCredits = plan.monthlyCredits + (m.rolloverCredits || 0) + (m.extraCredits || 0);
 
-        const count = await prisma.message.count({
-          where: {
-            conversation: { merchantId: m.id },
-            ...(cycleStart ? { createdAt: { gte: cycleStart } } : {}),
-          },
-        });
+          const count = await prisma.message.count({
+            where: {
+              conversation: { merchantId: m.id },
+              ...(cycleStart ? { createdAt: { gte: cycleStart } } : {}),
+            },
+          });
 
-        const usedCredits = count * CREDITS_PER_MESSAGE;
-        const percentage = totalAllowedCredits > 0 ? (usedCredits / totalAllowedCredits) * 100 : 100;
-        const refDate = cycleStart || new Date(0);
+          const usedCredits = count * CREDITS_PER_MESSAGE;
+          const percentage = totalAllowedCredits > 0 ? (usedCredits / totalAllowedCredits) * 100 : 100;
+          const refDate = cycleStart || new Date(0);
 
-        // 90% Warning
-        if (percentage >= 90 && percentage < 100) {
-          const needsWarning = !m.lastQuotaWarningEmailSentAt || m.lastQuotaWarningEmailSentAt < refDate;
-          if (needsWarning && m.email) {
-            await sendQuotaWarningEmail({
-              to: m.email,
-              name: m.name,
-              used: usedCredits,
-              limit: totalAllowedCredits,
-              tier: m.planTier,
-            });
-            await prisma.user.update({
-              where: { id: m.id },
-              data: { lastQuotaWarningEmailSentAt: new Date() },
-            });
+          // 90% Warning
+          if (percentage >= 90 && percentage < 100) {
+            const needsWarning = !m.lastQuotaWarningEmailSentAt || m.lastQuotaWarningEmailSentAt < refDate;
+            if (needsWarning && m.email) {
+              await sendQuotaWarningEmail({
+                to: m.email,
+                name: m.name,
+                used: usedCredits,
+                limit: totalAllowedCredits,
+                tier: m.planTier,
+              });
+              await prisma.user.update({
+                where: { id: m.id },
+                data: { lastQuotaWarningEmailSentAt: new Date() },
+              });
+            }
           }
-        }
 
-        // 100% Exceeded
-        if (usedCredits >= totalAllowedCredits) {
-          const needsExceededAlert = !m.lastQuotaExceededEmailSentAt || m.lastQuotaExceededEmailSentAt < refDate;
-          if (needsExceededAlert && m.email) {
-            await sendQuotaExceededEmail({
-              to: m.email,
-              name: m.name,
-              used: usedCredits,
-              limit: totalAllowedCredits,
-              tier: m.planTier,
-            });
-            await prisma.user.update({
-              where: { id: m.id },
-              data: { lastQuotaExceededEmailSentAt: new Date() },
-            });
+          // 100% Exceeded
+          if (usedCredits >= totalAllowedCredits) {
+            const needsExceededAlert = !m.lastQuotaExceededEmailSentAt || m.lastQuotaExceededEmailSentAt < refDate;
+            if (needsExceededAlert && m.email) {
+              await sendQuotaExceededEmail({
+                to: m.email,
+                name: m.name,
+                used: usedCredits,
+                limit: totalAllowedCredits,
+                tier: m.planTier,
+              });
+              await prisma.user.update({
+                where: { id: m.id },
+                data: { lastQuotaExceededEmailSentAt: new Date() },
+              });
+            }
           }
+        } catch (merchantErr) {
+          logger.error(`CRON [Quota]: Failed processing merchant ${m.id}:`, merchantErr);
         }
       }
 
