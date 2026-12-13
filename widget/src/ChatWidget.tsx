@@ -135,56 +135,6 @@ const ChevronDownSvg = () => (
   </svg>
 );
 
-const BriefcaseSvg = () => (
-  <svg
-    width="13"
-    height="13"
-    viewBox="0 0 24 24"
-    fill="none"
-    stroke="currentColor"
-    strokeWidth="2"
-    strokeLinecap="round"
-    strokeLinejoin="round"
-    style={{ flexShrink: 0, opacity: 0.85 }}
-  >
-    <rect x="2" y="7" width="20" height="14" rx="2" ry="2" />
-    <path d="M16 21V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16" />
-  </svg>
-);
-
-const ToolsSvg = () => (
-  <svg
-    width="13"
-    height="13"
-    viewBox="0 0 24 24"
-    fill="none"
-    stroke="currentColor"
-    strokeWidth="2"
-    strokeLinecap="round"
-    strokeLinejoin="round"
-    style={{ flexShrink: 0, opacity: 0.85 }}
-  >
-    <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z" />
-  </svg>
-);
-
-const MailSvg = () => (
-  <svg
-    width="13"
-    height="13"
-    viewBox="0 0 24 24"
-    fill="none"
-    stroke="currentColor"
-    strokeWidth="2"
-    strokeLinecap="round"
-    strokeLinejoin="round"
-    style={{ flexShrink: 0, opacity: 0.85 }}
-  >
-    <path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z" />
-    <polyline points="22,6 12,13 2,6" />
-  </svg>
-);
-
 const MessageSquareSvg = () => (
   <svg
     width="13"
@@ -230,8 +180,6 @@ function parseSafeOptions(
         vals = opt.values.map(String);
       } else if (opt.value) {
         vals = [String(opt.value)];
-      } else if (typeof opt === "string") {
-        return { name: "Option", values: [opt] };
       }
       return {
         name: String(opt.name || "Option"),
@@ -468,7 +416,12 @@ export function ChatWidget({ api }: ChatWidgetProps) {
     eventBridgeEnabled: false,
   });
   const isLeft = config.position === "bottom-left";
+  const canAddToCart = Boolean(
+    config.addToCartEnabled || config.eventBridgeEnabled,
+  );
+  const [avatarError, setAvatarError] = useState(false);
   const [sessionId, setSessionId] = useState<string>("");
+  const sessionPromiseRef = useRef<Promise<string> | null>(null);
   const [messages, setMessages] = useState<MessageItem[]>([]);
   const [inputValue, setInputValue] = useState("");
   const [isLoading, setIsLoading] = useState(false);
@@ -700,7 +653,13 @@ export function ChatWidget({ api }: ChatWidgetProps) {
 
   useEffect(() => {
     // 1. Fetch Config
-    api.getConfig().then(setConfig).catch(console.error);
+    api
+      .getConfig()
+      .then((cfg) => {
+        setAvatarError(false);
+        setConfig(cfg);
+      })
+      .catch(console.error);
 
     // 2. Manage Session
     let storedSession = "";
@@ -726,15 +685,15 @@ export function ChatWidget({ api }: ChatWidgetProps) {
       setSessionId(storedSession);
       initHistory(storedSession);
     } else {
-      api
-        .createSession()
-        .then((newSess) => {
-          setSessionId(newSess);
-          try {
-            localStorage.setItem("aiw_session_id", newSess);
-          } catch {}
-        })
-        .catch(console.error);
+      const pending = api.createSession().then((newSess) => {
+        setSessionId(newSess);
+        try {
+          localStorage.setItem("aiw_session_id", newSess);
+        } catch {}
+        return newSess;
+      });
+      sessionPromiseRef.current = pending;
+      pending.catch(console.error);
     }
 
     // 3. Visitor Tracking
@@ -811,6 +770,7 @@ export function ChatWidget({ api }: ChatWidgetProps) {
 
     let tokenBuffer = "";
     let streamTimer: any = null;
+    let hasReceivedFirstToken = false;
 
     const startBufferDrain = () => {
       if (!streamTimer) {
@@ -846,7 +806,8 @@ export function ChatWidget({ api }: ChatWidgetProps) {
     };
 
     const onToken = (token: string) => {
-      if (isLoading) {
+      if (!hasReceivedFirstToken) {
+        hasReceivedFirstToken = true;
         setIsLoading(false);
         calculatedThinkingSeconds = Math.max(
           1,
@@ -894,7 +855,7 @@ export function ChatWidget({ api }: ChatWidgetProps) {
       );
 
       // Handle Cart Action & Variant Modal
-      if (res.cartAction) {
+      if (res.cartAction && canAddToCart) {
         const actionProdId = res.cartAction.productId;
         const targetProd = (res.products || []).find(
           (p: any) =>
@@ -1000,8 +961,24 @@ export function ChatWidget({ api }: ChatWidgetProps) {
       scrollToBottom(true);
     };
 
+    let activeSessionId = sessionId;
+    if (!activeSessionId) {
+      try {
+        activeSessionId = sessionPromiseRef.current
+          ? await sessionPromiseRef.current
+          : await api.createSession();
+        setSessionId(activeSessionId);
+        try {
+          localStorage.setItem("aiw_session_id", activeSessionId);
+        } catch {}
+      } catch (err) {
+        onError(err);
+        return;
+      }
+    }
+
     await api.streamMessage(
-      sessionId,
+      activeSessionId,
       text,
       onThought,
       onToken,
@@ -1068,11 +1045,11 @@ export function ChatWidget({ api }: ChatWidgetProps) {
         }
         .mbot-window-enter {
           animation: mbot-open-smooth 0.32s cubic-bezier(0.16, 1, 0.3, 1) forwards;
-          transform-origin: bottom right;
+          transform-origin: ${isLeft ? "bottom left" : "bottom right"};
         }
         .mbot-window-exit {
           animation: mbot-close-smooth 0.22s cubic-bezier(0.16, 1, 0.3, 1) forwards;
-          transform-origin: bottom right;
+          transform-origin: ${isLeft ? "bottom left" : "bottom right"};
         }
         @keyframes mbot-shimmer {
           0% { background-position: -200% 0; }
@@ -1230,10 +1207,11 @@ export function ChatWidget({ api }: ChatWidgetProps) {
           >
             {/* Left: Mascot & Titles */}
             <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
-              {config.botAvatarUrl ? (
+              {config.botAvatarUrl && !avatarError ? (
                 <img
                   src={config.botAvatarUrl}
                   alt={config.botName || "Bot Avatar"}
+                  onError={() => setAvatarError(true)}
                   style={{
                     width: "36px",
                     height: "36px",
@@ -1574,6 +1552,201 @@ export function ChatWidget({ api }: ChatWidgetProps) {
                           onType={() => scrollToBottom(false)}
                         />
                       )}
+                    </div>
+                  )}
+
+                  {/* Product Cards */}
+                  {msg.products && msg.products.length > 0 && (
+                    <div
+                      style={{
+                        display: "flex",
+                        gap: "10px",
+                        overflowX: "auto",
+                        maxWidth: "100%",
+                        padding: "6px 2px 4px",
+                      }}
+                    >
+                      {msg.products.map((prod, pIdx) => {
+                        const safeHref =
+                          prod.productUrl &&
+                          (prod.productUrl.startsWith("http://") ||
+                            prod.productUrl.startsWith("https://") ||
+                            prod.productUrl.startsWith("/"))
+                            ? prod.productUrl
+                            : undefined;
+                        return (
+                          <div
+                            key={prod.id || pIdx}
+                            style={{
+                              minWidth: "180px",
+                              maxWidth: "196px",
+                              flexShrink: 0,
+                              backgroundColor: "#ffffff",
+                              border: "1px solid #e2e8f0",
+                              borderRadius: "10px",
+                              overflow: "hidden",
+                              display: "flex",
+                              flexDirection: "column",
+                              justifyContent: "space-between",
+                              boxShadow: "0 1px 3px rgba(0, 0, 0, 0.05)",
+                            }}
+                          >
+                            {prod.imageUrl && (
+                              <img
+                                src={prod.imageUrl}
+                                alt={prod.title}
+                                onError={(e) => {
+                                  (
+                                    e.currentTarget as HTMLImageElement
+                                  ).style.display = "none";
+                                }}
+                                style={{
+                                  width: "100%",
+                                  height: "110px",
+                                  objectFit: "cover",
+                                  backgroundColor: "#f8fafc",
+                                }}
+                              />
+                            )}
+                            <div
+                              style={{
+                                padding: "8px 10px",
+                                display: "flex",
+                                flexDirection: "column",
+                                gap: "4px",
+                                flex: 1,
+                              }}
+                            >
+                              <div
+                                style={{
+                                  fontSize: "12.5px",
+                                  fontWeight: "600",
+                                  color: "#0f172a",
+                                  lineHeight: "1.3",
+                                  display: "-webkit-box",
+                                  WebkitLineClamp: 2,
+                                  WebkitBoxOrient: "vertical",
+                                  overflow: "hidden",
+                                }}
+                              >
+                                {prod.title}
+                              </div>
+                              <div
+                                style={{
+                                  display: "flex",
+                                  alignItems: "center",
+                                  justifyContent: "space-between",
+                                  gap: "6px",
+                                }}
+                              >
+                                <span
+                                  style={{
+                                    fontSize: "12px",
+                                    fontWeight: "700",
+                                    color: primaryColor,
+                                  }}
+                                >
+                                  {prod.currency === "USD" || !prod.currency
+                                    ? `$${Number(prod.price || 0).toFixed(2)}`
+                                    : `${prod.currency} ${Number(prod.price || 0).toFixed(2)}`}
+                                </span>
+                                {prod.inStock === false && (
+                                  <span
+                                    style={{
+                                      fontSize: "10px",
+                                      fontWeight: "600",
+                                      color: "#dc2626",
+                                    }}
+                                  >
+                                    Out of stock
+                                  </span>
+                                )}
+                              </div>
+                              <div
+                                style={{
+                                  display: "flex",
+                                  gap: "6px",
+                                  marginTop: "4px",
+                                }}
+                              >
+                                {safeHref && (
+                                  <a
+                                    href={safeHref}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    style={{
+                                      flex: 1,
+                                      textAlign: "center",
+                                      padding: "5px 6px",
+                                      borderRadius: "6px",
+                                      border: "1px solid #cbd5e1",
+                                      color: "#334155",
+                                      fontSize: "11px",
+                                      fontWeight: "600",
+                                      textDecoration: "none",
+                                    }}
+                                  >
+                                    View
+                                  </a>
+                                )}
+                                {canAddToCart && prod.inStock !== false && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const safeOpts = parseSafeOptions(
+                                        prod.options || [],
+                                      );
+                                      if (safeOpts.length > 0) {
+                                        const defaults: Record<string, string> =
+                                          {};
+                                        safeOpts.forEach((opt) => {
+                                          if (opt.values.length > 0) {
+                                            defaults[opt.name] = opt.values[0];
+                                          }
+                                        });
+                                        setSelectedOptionsState(defaults);
+                                        setModalQuantity(1);
+                                        setModalProduct({
+                                          ...prod,
+                                          options: safeOpts,
+                                        });
+                                      } else {
+                                        requestAddToCart(
+                                          (prod as any).externalId || prod.id,
+                                          1,
+                                          prod.variants?.[0]?.id,
+                                          undefined,
+                                          prod.productUrl,
+                                        ).then((res) => {
+                                          if (
+                                            res.message &&
+                                            res.platform !== "dom_simulation"
+                                          ) {
+                                            showToast(res.message);
+                                          }
+                                        });
+                                      }
+                                    }}
+                                    style={{
+                                      flex: 1,
+                                      padding: "5px 6px",
+                                      borderRadius: "6px",
+                                      border: "none",
+                                      backgroundColor: primaryColor,
+                                      color: "#ffffff",
+                                      fontSize: "11px",
+                                      fontWeight: "600",
+                                      cursor: "pointer",
+                                    }}
+                                  >
+                                    Add
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })}
                     </div>
                   )}
 
@@ -2080,6 +2253,10 @@ export function ChatWidget({ api }: ChatWidgetProps) {
                     setMessages((prev) => [...prev, confirmMsg]);
                     setTimeout(() => scrollToBottom(true), 50);
 
+                    if (!canAddToCart) {
+                      setModalProduct(null);
+                      return;
+                    }
                     requestAddToCart(
                       (modalProduct as any).externalId || modalProduct.id,
                       modalQuantity,
