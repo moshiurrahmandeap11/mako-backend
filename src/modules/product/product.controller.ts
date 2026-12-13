@@ -51,9 +51,10 @@ export async function createProduct(
     });
 
     // Update embedding in pgvector column via raw SQL
+    const vectorStr = `[${vector.join(",")}]`;
     await executeRawNeonQuery(
-      `UPDATE "Product" SET embedding = $1 WHERE id = $2`,
-      [vector, product.id],
+      `UPDATE "Product" SET embedding = $1::vector WHERE id = $2`,
+      [vectorStr, product.id],
     );
 
     res.status(201).json({ message: "Product created successfully", product });
@@ -69,8 +70,12 @@ export async function listProducts(
 ): Promise<void> {
   try {
     const merchantId = req.merchant?.id!;
-    const page = parseInt((req.query.page as string) || "1", 10);
-    const limit = parseInt((req.query.limit as string) || "20", 10);
+    const rawPage = parseInt((req.query.page as string) || "1", 10);
+    const rawLimit = parseInt((req.query.limit as string) || "20", 10);
+    const page = Number.isFinite(rawPage) && rawPage > 0 ? rawPage : 1;
+    const limit = Number.isFinite(rawLimit)
+      ? Math.min(Math.max(rawLimit, 1), 100)
+      : 20;
     const search = ((req.query.search as string) || "").trim();
     const domain = ((req.query.domain as string) || "").trim();
 
@@ -187,9 +192,10 @@ export async function updateProduct(
     ) {
       const textToEmbed = `${updatedProduct.title} ${updatedProduct.description || ""} ${updatedProduct.category || ""}`;
       const vector = await generateEmbedding(textToEmbed);
+      const vectorStr = `[${vector.join(",")}]`;
       await executeRawNeonQuery(
-        `UPDATE "Product" SET embedding = $1 WHERE id = $2`,
-        [vector, updatedProduct.id],
+        `UPDATE "Product" SET embedding = $1::vector WHERE id = $2`,
+        [vectorStr, updatedProduct.id],
       );
     }
 
@@ -317,6 +323,7 @@ export async function importProducts(
       );
       const textToEmbed = `${item.title} ${item.description || ""} ${item.category || ""}`;
       const vector = await generateEmbedding(textToEmbed);
+      const vectorStr = `[${vector.join(",")}]`;
 
       const existing = await prisma.product.findUnique({
         where: { merchantId_externalId: { merchantId, externalId } },
@@ -331,15 +338,15 @@ export async function importProducts(
             price: item.price,
             currency: item.currency || "USD",
             imageUrl: item.imageUrl,
-            productUrl: item.productUrl,
+            productUrl,
             category: item.category,
             inStock: item.inStock !== undefined ? Boolean(item.inStock) : true,
           },
         });
 
         await executeRawNeonQuery(
-          `UPDATE "Product" SET embedding = $1 WHERE id = $2`,
-          [vector, updated.id],
+          `UPDATE "Product" SET embedding = $1::vector WHERE id = $2`,
+          [vectorStr, updated.id],
         );
         updatedCount++;
       } else {
@@ -352,15 +359,15 @@ export async function importProducts(
             price: item.price,
             currency: item.currency || "USD",
             imageUrl: item.imageUrl,
-            productUrl: item.productUrl,
+            productUrl,
             category: item.category,
             inStock: item.inStock !== undefined ? Boolean(item.inStock) : true,
           },
         });
 
         await executeRawNeonQuery(
-          `UPDATE "Product" SET embedding = $1 WHERE id = $2`,
-          [vector, created.id],
+          `UPDATE "Product" SET embedding = $1::vector WHERE id = $2`,
+          [vectorStr, created.id],
         );
         createdCount++;
       }
