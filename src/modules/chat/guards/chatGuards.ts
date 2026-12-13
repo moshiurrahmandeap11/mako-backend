@@ -33,3 +33,23 @@ export function isRoleHijackingAttempt(message: string): boolean {
   ];
   return hijackPatterns.some((p) => p.test(clean));
 }
+
+/**
+ * Redacts sensitive PII and inline credentials (credit cards, phone numbers,
+ * API keys, JWTs, bearer tokens, inline passwords/secrets) before sending text to LLMs.
+ */
+export function redactPII(text: string): string {
+  if (!text) return text;
+
+  return text
+    .replace(/\b(?:sk|pk|rk|ak|xoxb|xoxp|ghp|gho|AIza|AKIA)[-_A-Za-z0-9]{10,}\b/g, "[REDACTED]")
+    .replace(/\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g, "[REDACTED]")
+    .replace(/\bBearer\s+[A-Za-z0-9._-]{10,}/gi, "Bearer [REDACTED]")
+    .replace(/\b(password|passwd|pwd|api[_-]?key|secret|token)\s*[:=]\s*\S+/gi, "$1: [REDACTED]")
+    .replace(/\b(?:\d[ -]*?){13,19}\b/g, (match) => {
+      const digits = match.replace(/\D/g, "");
+      return digits.length >= 13 && digits.length <= 19 ? "[REDACTED]" : match;
+    })
+    .replace(/(?:\+\d{1,3}[\s.-]?)?(?:\(\d{2,4}\)[\s.-]?|\d{2,4}[\s.-])\d{3,4}[\s.-]\d{3,4}\b/g, "[REDACTED]")
+    .replace(/\+\d{8,15}\b/g, "[REDACTED]");
+}
