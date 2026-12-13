@@ -58,6 +58,8 @@ export async function getWidgetConfigPublic(
           "How can I contact you?",
         ],
         botAvatarUrl: null,
+        launcherPromptText: "Ask with AI",
+        showLauncherPrompt: true,
       };
     }
 
@@ -79,6 +81,11 @@ export async function getWidgetConfigPublic(
         "How can I contact you?",
       ],
       botAvatarUrl: (config as any)?.botAvatarUrl || null,
+      launcherPromptText: (config as any)?.launcherPromptText || "Ask with AI",
+      showLauncherPrompt:
+        (config as any)?.showLauncherPrompt !== undefined
+          ? Boolean((config as any).showLauncherPrompt)
+          : true,
       hideBranding: planTier === "PRO" || planTier === "ENTERPRISE",
       eventBridgeEnabled: planTier === "PRO" || planTier === "ENTERPRISE",
     });
