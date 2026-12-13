@@ -40,10 +40,17 @@ export interface ProductCard {
   variants?: ProductVariant[];
 }
 
+export interface ChatSource {
+  title: string;
+  url: string;
+  type?: string;
+}
+
 export interface ChatResponse {
   sessionId: string;
   reply: string;
   products?: ProductCard[];
+  sources?: ChatSource[];
   cartAction?: {
     productId: string;
     quantity: number;
@@ -125,6 +132,7 @@ export class WidgetAPI {
     botMode?: string,
     provider?: string,
     imageUrl?: string,
+    onSources?: (sources: ChatSource[]) => void,
   ): Promise<void> {
     try {
       const res = await fetch(`${this.baseUrl}/api/widget/chat`, {
@@ -180,7 +188,19 @@ export class WidgetAPI {
               onThought(parsed.thought);
             } else if (eventType === "token" && parsed.token) {
               onToken(parsed.token);
+            } else if (eventType === "sources") {
+              const list = Array.isArray(parsed)
+                ? parsed
+                : Array.isArray(parsed.sources)
+                  ? parsed.sources
+                  : null;
+              if (list) {
+                onSources?.(list);
+              }
             } else if (eventType === "done") {
+              if (Array.isArray(parsed.sources)) {
+                onSources?.(parsed.sources);
+              }
               onDone(parsed);
             } else if (eventType === "error") {
               onError(new Error(parsed.error || "Streaming error"));
