@@ -39,6 +39,8 @@ export async function getConfig(req: DashboardAuthRequest, res: Response): Promi
           position: 'bottom-right',
           addToCartEnabled: true,
           botAvatarUrl: null,
+          launcherPromptText: 'Ask with AI',
+          showLauncherPrompt: true,
         },
       });
     }
@@ -66,6 +68,8 @@ export async function updateConfig(req: DashboardAuthRequest, res: Response): Pr
       addToCartEnabled,
       suggestionChips,
       botAvatarUrl,
+      launcherPromptText,
+      showLauncherPrompt,
     } = req.body;
 
     const colorFields: [string, unknown][] = [
@@ -114,6 +118,14 @@ export async function updateConfig(req: DashboardAuthRequest, res: Response): Pr
       return;
     }
 
+    if (
+      launcherPromptText !== undefined &&
+      (typeof launcherPromptText !== 'string' || launcherPromptText.trim().length > 60)
+    ) {
+      res.status(400).json({ error: 'launcherPromptText must be a string up to 60 characters.' });
+      return;
+    }
+
     const config = await prisma.widgetConfig.upsert({
       where: { merchantId },
       create: {
@@ -129,6 +141,8 @@ export async function updateConfig(req: DashboardAuthRequest, res: Response): Pr
         addToCartEnabled: addToCartEnabled !== undefined ? Boolean(addToCartEnabled) : true,
         suggestionChips: suggestionChips !== undefined ? suggestionChips : ["Show me your portfolio projects", "What services do you provide?", "How can I contact you?"],
         botAvatarUrl: botAvatarUrl !== undefined ? botAvatarUrl : null,
+        launcherPromptText: launcherPromptText !== undefined ? launcherPromptText.trim() || 'Ask with AI' : 'Ask with AI',
+        showLauncherPrompt: showLauncherPrompt !== undefined ? Boolean(showLauncherPrompt) : true,
       },
       update: {
         ...(primaryColor !== undefined && { primaryColor }),
@@ -142,6 +156,8 @@ export async function updateConfig(req: DashboardAuthRequest, res: Response): Pr
         ...(addToCartEnabled !== undefined && { addToCartEnabled: Boolean(addToCartEnabled) }),
         ...(suggestionChips !== undefined && { suggestionChips }),
         ...(botAvatarUrl !== undefined && { botAvatarUrl }),
+        ...(launcherPromptText !== undefined && { launcherPromptText: launcherPromptText.trim() || 'Ask with AI' }),
+        ...(showLauncherPrompt !== undefined && { showLauncherPrompt: Boolean(showLauncherPrompt) }),
       },
     });
 
@@ -216,6 +232,8 @@ export async function resetConfig(req: DashboardAuthRequest, res: Response): Pro
       addToCartEnabled: true,
       suggestionChips: ["Show me your portfolio projects", "What services do you provide?", "How can I contact you?"],
       botAvatarUrl: null,
+      launcherPromptText: 'Ask with AI',
+      showLauncherPrompt: true,
     };
 
     const config = await prisma.widgetConfig.upsert({
