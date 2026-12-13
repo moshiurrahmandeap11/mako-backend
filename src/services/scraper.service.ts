@@ -4,6 +4,7 @@ import dns from "dns";
 import net from "net";
 import puppeteer from "puppeteer";
 import { prisma } from "../config/db";
+import { getRedisClient } from "../config/redis";
 import { generateEmbedding } from "../utils/embeddings";
 import { logger } from "../utils/logger";
 import { invalidateMerchantCache } from "../modules/chat/utils/chatCache";
@@ -1859,6 +1860,15 @@ export interface ScrapeJobStatus {
 const activeScrapeJobs = new Map<string, ScrapeJobStatus>();
 const SCRAPE_JOB_EVICTION_TTL_MS = 10 * 60 * 1000;
 
+function syncScrapeJobToRedis(merchantId: string, status: ScrapeJobStatus) {
+  const redis = getRedisClient();
+  if (!redis) return;
+  const ttlSec = status.isScraping ? 1800 : 600;
+  redis
+    .set(`scrape:job:${merchantId}`, JSON.stringify(status), "EX", ttlSec)
+    .catch(() => {});
+}
+
 function scheduleScrapeJobEviction(merchantId: string, finishedAt: number) {
   setTimeout(() => {
     const job = activeScrapeJobs.get(merchantId);
@@ -1866,6 +1876,25 @@ function scheduleScrapeJobEviction(merchantId: string, finishedAt: number) {
       activeScrapeJobs.delete(merchantId);
     }
   }, SCRAPE_JOB_EVICTION_TTL_MS).unref();
+}
+
+export async function getScrapeStatusAsync(
+  merchantId: string,
+): Promise<ScrapeJobStatus> {
+  const local = activeScrapeJobs.get(merchantId);
+  if (local && local.isScraping) {
+    return local;
+  }
+  const redis = getRedisClient();
+  if (redis) {
+    try {
+      const raw = await redis.get(`scrape:job:${merchantId}`);
+      if (raw) {
+        return JSON.parse(raw) as ScrapeJobStatus;
+      }
+    } catch {}
+  }
+  return getScrapeStatus(merchantId);
 }
 
 export function getScrapeStatus(merchantId: string): ScrapeJobStatus {
@@ -1918,6 +1947,7 @@ export function triggerBackgroundCrawl(
     lastUpdated: Date.now(),
   };
   activeScrapeJobs.set(merchantId, jobStatus);
+  syncScrapeJobToRedis(merchantId, jobStatus);
 
   logger.info(
     `[BackgroundScraper] Launching persistent background crawl for merchant ${merchantId} on domains: ${domainList.join(", ")}`,
@@ -1932,6 +1962,7 @@ export function triggerBackgroundCrawl(
         totalPages += result.pagesCrawledCount || 0;
         jobStatus.pagesCrawled = totalPages;
         jobStatus.lastUpdated = Date.now();
+        syncScrapeJobToRedis(merchantId, jobStatus);
       } catch (err) {
         logger.error(
           `[BackgroundScraper] Persistent background crawl failed for ${dom}:`,
@@ -1940,7 +1971,7 @@ export function triggerBackgroundCrawl(
       }
     }
     const finishedAt = Date.now();
-    activeScrapeJobs.set(merchantId, {
+    const completedStatus: ScrapeJobStatus = {
       isScraping: false,
       domain: primaryDomain,
       pagesCrawled: totalPages,
@@ -1948,14 +1979,16 @@ export function triggerBackgroundCrawl(
       status: "completed",
       startTime: jobStatus.startTime,
       lastUpdated: finishedAt,
-    });
+    };
+    activeScrapeJobs.set(merchantId, completedStatus);
+    syncScrapeJobToRedis(merchantId, completedStatus);
     scheduleScrapeJobEviction(merchantId, finishedAt);
     logger.info(
       `[BackgroundScraper] Persistent background crawl completed for merchant ${merchantId}`,
     );
   })().catch((err) => {
     const failedAt = Date.now();
-    activeScrapeJobs.set(merchantId, {
+    const failedStatus: ScrapeJobStatus = {
       isScraping: false,
       domain: primaryDomain,
       pagesCrawled: 0,
@@ -1963,7 +1996,9 @@ export function triggerBackgroundCrawl(
       status: "failed",
       startTime: jobStatus.startTime,
       lastUpdated: failedAt,
-    });
+    };
+    activeScrapeJobs.set(merchantId, failedStatus);
+    syncScrapeJobToRedis(merchantId, failedStatus);
     scheduleScrapeJobEviction(merchantId, failedAt);
     logger.error(`[BackgroundScraper] Crawl job failed:`, err);
   });
