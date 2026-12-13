@@ -143,10 +143,8 @@ export async function updateDomains(
     // Automatically trigger persistent detailed background crawl for updated domains
     const { triggerBackgroundCrawl } =
       await import("../../services/scraper.service");
-    if (merchantId) {
-      for (const domain of sanitizedDomains) {
-        triggerBackgroundCrawl(domain, merchantId);
-      }
+    if (merchantId && sanitizedDomains.length > 0) {
+      triggerBackgroundCrawl(sanitizedDomains, merchantId);
     }
 
     res.json({
@@ -189,7 +187,7 @@ export async function scrapeUrl(
       return;
     }
 
-    if (!isSafeUrl(parsedUrl)) {
+    if (!(await isSafeUrl(parsedUrl))) {
       res.status(400).json({ error: "Target URL is not permitted." });
       return;
     }
@@ -250,7 +248,7 @@ export async function rescrapeDomain(
       return;
     }
 
-    if (!isSafeUrl(parsedUrl)) {
+    if (!(await isSafeUrl(parsedUrl))) {
       res.status(400).json({ error: "Target domain is not permitted." });
       return;
     }
