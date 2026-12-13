@@ -5,6 +5,7 @@ import { logger } from '../../utils/logger';
 import { DashboardAuthRequest } from '../../middleware/authenticateDashboard';
 
 import { getPlanConfig } from '../../config/pricing';
+import { normalizeDomain } from '../../utils/domain';
 
 export async function createKey(req: DashboardAuthRequest, res: Response): Promise<void> {
   try {
@@ -14,39 +15,63 @@ export async function createKey(req: DashboardAuthRequest, res: Response): Promi
 
     const plan = getPlanConfig(planTier);
     const limit = plan.maxApiKeys;
-    const existingCount = await prisma.apiKey.count({
-      where: { merchantId, isActive: true },
+
+    let sanitizedDomains: string[] = [];
+    if (allowedDomains !== undefined) {
+      if (!Array.isArray(allowedDomains) || allowedDomains.some((d) => typeof d !== 'string')) {
+        res.status(400).json({ error: 'allowedDomains must be an array of domain strings.' });
+        return;
+      }
+      sanitizedDomains = [...new Set(allowedDomains.map((d) => normalizeDomain(d)).filter(Boolean))];
+      if (sanitizedDomains.length > plan.maxDomains) {
+        res.status(400).json({
+          error: `Your ${planTier} plan allows whitelisting up to ${plan.maxDomains} domains per key.`,
+        });
+        return;
+      }
+    }
+
+    const { fullKey, keyPrefix, hashedKey } = generateApiKey();
+
+    const txResult = await prisma.$transaction(async (tx) => {
+      const existingCount = await tx.apiKey.count({
+        where: { merchantId, isActive: true },
+      });
+
+      if (existingCount >= limit) {
+        return { limitReached: true as const };
+      }
+
+      const apiKey = await tx.apiKey.create({
+        data: {
+          merchantId,
+          keyPrefix,
+          hashedKey,
+          isActive: true,
+          name: name || 'My Chatbot',
+          template: template || 'Customer Support',
+          systemPrompt: systemPrompt || '',
+          allowedDomains: sanitizedDomains,
+        },
+      });
+
+      return { limitReached: false as const, apiKey };
     });
 
-    if (existingCount >= limit) {
+    if (txResult.limitReached) {
       res.status(400).json({
         error: `Your ${planTier} plan allows up to ${limit} active API key${limit > 1 ? 's' : ''}. Please upgrade your plan to create more keys.`,
       });
       return;
     }
 
-    const { fullKey, keyPrefix, hashedKey } = generateApiKey();
-
-    const apiKey = await prisma.apiKey.create({
-      data: {
-        merchantId,
-        keyPrefix,
-        hashedKey,
-        isActive: true,
-        name: name || 'My Chatbot',
-        template: template || 'Customer Support',
-        systemPrompt: systemPrompt || '',
-        allowedDomains: Array.isArray(allowedDomains) ? allowedDomains : [],
-      },
-    });
-
     res.status(201).json({
       message: 'API Key generated successfully. Save this key safely — it will not be shown again.',
       apiKey: {
-        id: apiKey.id,
-        keyPrefix: apiKey.keyPrefix,
+        id: txResult.apiKey.id,
+        keyPrefix: txResult.apiKey.keyPrefix,
         fullKey, // Return unhashed key only once!
-        createdAt: apiKey.createdAt,
+        createdAt: txResult.apiKey.createdAt,
       },
     });
   } catch (error) {
