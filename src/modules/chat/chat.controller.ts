@@ -103,9 +103,9 @@ export async function chat(
     }
 
     const rawMessage = (message || "").trim();
-    if (rawMessage.length > 250) {
+    if (rawMessage.length > 1200) {
       res.status(400).json({
-        error: "Prompt length exceeds maximum allowed limit of 250 characters.",
+        error: "Prompt length exceeds maximum allowed limit of 1200 characters.",
       });
       return;
     }
@@ -148,6 +148,7 @@ export async function chat(
             products: [],
             cartAction: null,
             thoughts: [],
+            sources: [],
           });
           res.end();
           return;
@@ -160,7 +161,7 @@ export async function chat(
         const response = await processChatMessageStream(
           merchantId,
           effectiveSessionId,
-          rawMessage.slice(0, 250),
+          rawMessage.slice(0, 1200),
           (thought) => sendEvent("thought", { thought }),
           (token) => sendEvent("token", { token }),
           botMode,
@@ -169,6 +170,7 @@ export async function chat(
           req.apiKeyRecord?.template,
           imageUrl,
           req.detectedDomain,
+          (sources) => sendEvent("sources", { sources }),
         );
 
         sendEvent("done", response);
@@ -202,6 +204,7 @@ export async function chat(
           products: [],
           cartAction: null,
           thoughts: [],
+          sources: [],
         });
         return;
       }
@@ -212,7 +215,7 @@ export async function chat(
     const response = await processChatMessage(
       merchantId,
       effectiveSessionId,
-      rawMessage.slice(0, 250),
+      rawMessage.slice(0, 1200),
       botMode,
       provider,
       req.apiKeyRecord?.systemPrompt,
