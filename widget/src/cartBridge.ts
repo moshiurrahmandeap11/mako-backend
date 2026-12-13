@@ -53,7 +53,7 @@ export function isWooCommerceStore(): boolean {
   }
   if (
     document.querySelector(
-      '.woocommerce, [class*="woocommerce"], form.variations_form, form.cart, .single_add_to_cart_button, link[href*="wp-content"], script[src*="wp-content"], script[src*="woocommerce"], a[href*="/cart"], a[href*="/checkout"], a[href*="/shop"], .cart-contents, .wp-block-woocommerce-cart',
+      '.woocommerce, [class*="woocommerce"], form.variations_form, .single_add_to_cart_button, script[src*="woocommerce"], link[href*="woocommerce"], .wp-block-woocommerce-cart',
     )
   ) {
     return true;
@@ -146,16 +146,19 @@ async function executeShopifyAddToCart(
         'a[href="/cart"]',
       ];
       for (const sel of drawerSelectors) {
-        const elem = document.querySelector(sel) as HTMLElement;
-        if (elem && typeof elem.click === "function") {
-          // Trigger theme drawer
-          if (
-            elem.tagName.toLowerCase() === "cart-drawer" &&
-            typeof (elem as any).open === "function"
-          ) {
-            (elem as any).open();
-            break;
-          }
+        const elem = document.querySelector(sel) as HTMLElement | null;
+        if (!elem) continue;
+        // Trigger theme drawer
+        if (
+          elem.tagName.toLowerCase() === "cart-drawer" &&
+          typeof (elem as any).open === "function"
+        ) {
+          (elem as any).open();
+          break;
+        }
+        if (typeof elem.click === "function") {
+          elem.click();
+          break;
         }
       }
     }, 150);
@@ -190,18 +193,57 @@ async function executeWooCommerceAddToCart(
 ): Promise<AddToCartResult> {
   const cleanProductId = productId.replace(/[^0-9]/g, "") || productId;
 
+  const sanitizeAndImportFragment = (html: string): DocumentFragment | null => {
+    if (typeof DOMParser === "undefined") return null;
+    const parsed = new DOMParser().parseFromString(String(html), "text/html");
+    parsed
+      .querySelectorAll("script, iframe, object, embed, base, meta")
+      .forEach((node) => node.remove());
+    parsed.querySelectorAll("*").forEach((node) => {
+      for (const attr of Array.from(node.attributes)) {
+        const name = attr.name.toLowerCase();
+        const val = attr.value.trim().toLowerCase();
+        if (
+          name.startsWith("on") ||
+          ((name === "href" ||
+            name === "src" ||
+            name === "action" ||
+            name === "formaction") &&
+            (val.startsWith("javascript:") || val.startsWith("data:")))
+        ) {
+          node.removeAttribute(attr.name);
+        }
+      }
+    });
+    const frag = document.createDocumentFragment();
+    while (parsed.body.firstChild) {
+      frag.appendChild(document.importNode(parsed.body.firstChild, true));
+    }
+    return frag;
+  };
+
+  const applyWooFragments = (fragments?: Record<string, string>) => {
+    if (!fragments || typeof fragments !== "object") return;
+    Object.entries(fragments).forEach(([selector, html]) => {
+      try {
+        document.querySelectorAll(selector).forEach((el) => {
+          const safeFrag = sanitizeAndImportFragment(String(html));
+          if (safeFrag && safeFrag.childNodes.length > 0) {
+            el.replaceWith(safeFrag);
+          }
+        });
+      } catch {
+        // Ignore invalid selectors from third-party fragments
+      }
+    });
+  };
+
   // Helper to refresh WooCommerce UI fragments across the page
   const refreshWooCommerceFragments = async (
     fragments?: Record<string, string>,
   ) => {
     try {
-      if (fragments && typeof fragments === "object") {
-        Object.entries(fragments).forEach(([selector, html]) => {
-          document.querySelectorAll(selector).forEach((el) => {
-            (el as HTMLElement).outerHTML = String(html);
-          });
-        });
-      }
+      applyWooFragments(fragments);
 
       // Fetch latest fragments from WooCommerce endpoint
       const fragRes = await fetch("/?wc-ajax=get_refreshed_fragments", {
@@ -210,13 +252,7 @@ async function executeWooCommerceAddToCart(
 
       if (fragRes && fragRes.ok) {
         const fragData = await fragRes.json().catch(() => ({}));
-        if (fragData.fragments) {
-          Object.entries(fragData.fragments).forEach(([selector, html]) => {
-            document.querySelectorAll(selector).forEach((el) => {
-              (el as HTMLElement).outerHTML = String(html);
-            });
-          });
-        }
+        applyWooFragments(fragData.fragments);
       }
 
       const win = window as any;
@@ -713,7 +749,11 @@ export async function requestAddToCart(
   if (productUrl && productUrl !== "#" && typeof window !== "undefined") {
     try {
       const targetUrl = new URL(productUrl, window.location.origin);
-      if (targetUrl.pathname !== window.location.pathname) {
+      if (
+        (targetUrl.protocol === "http:" || targetUrl.protocol === "https:") &&
+        targetUrl.origin === window.location.origin &&
+        targetUrl.pathname !== window.location.pathname
+      ) {
         sessionStorage.setItem(
           "labto_auto_add",
           JSON.stringify({
@@ -750,195 +790,4 @@ export async function requestAddToCart(
     platform: "custom_event",
     message: "Item added to cart!",
   };
-}
-
-/**
- * Tier 3.5: Background Invisible Worker Simulation (For Headless/Next.js/Custom Stores when on Homepage/Collection)
- */
-async function executeBackgroundIframeAddToCart(
-  productUrl: string,
-  selectedOptions?: Record<string, string>,
-  quantity: number = 1,
-): Promise<boolean> {
-  if (typeof window === "undefined" || typeof document === "undefined")
-    return false;
-
-  return new Promise((resolve) => {
-    try {
-      const targetUrl = new URL(productUrl, window.location.origin);
-      if (targetUrl.origin !== window.location.origin) {
-        resolve(false);
-        return;
-      }
-
-      const iframe = document.createElement("iframe");
-      iframe.style.position = "fixed";
-      iframe.style.top = "-9999px";
-      iframe.style.left = "-9999px";
-      iframe.style.width = "10px";
-      iframe.style.height = "10px";
-      iframe.style.opacity = "0";
-      iframe.style.pointerEvents = "none";
-      iframe.style.border = "none";
-      iframe.setAttribute("tabindex", "-1");
-      iframe.setAttribute("aria-hidden", "true");
-      iframe.src = targetUrl.href;
-
-      let cleanedUp = false;
-      const cleanup = () => {
-        if (cleanedUp) return;
-        cleanedUp = true;
-        try {
-          if (iframe.parentNode) {
-            iframe.parentNode.removeChild(iframe);
-          }
-        } catch {}
-      };
-
-      const timeoutId = setTimeout(() => {
-        cleanup();
-        resolve(false);
-      }, 7000);
-
-      iframe.onload = async () => {
-        try {
-          const doc = iframe.contentDocument || iframe.contentWindow?.document;
-          if (!doc) {
-            clearTimeout(timeoutId);
-            cleanup();
-            resolve(false);
-            return;
-          }
-
-          // Wait 350ms for React / Next.js hydration in the hidden frame
-          await new Promise((r) => setTimeout(r, 400));
-
-          // 1. Select options inside iframe
-          if (selectedOptions && Object.keys(selectedOptions).length > 0) {
-            Object.entries(selectedOptions).forEach(([optName, optVal]) => {
-              const lowerVal = String(optVal).toLowerCase().trim();
-
-              // Select dropdowns
-              const selects = Array.from(doc.querySelectorAll("select"));
-              for (const sel of selects) {
-                for (let i = 0; i < sel.options.length; i++) {
-                  if (
-                    sel.options[i].text.toLowerCase().trim() === lowerVal ||
-                    sel.options[i].value.toLowerCase().trim() === lowerVal
-                  ) {
-                    sel.selectedIndex = i;
-                    sel.dispatchEvent(new Event("change", { bubbles: true }));
-                    sel.dispatchEvent(new Event("input", { bubbles: true }));
-                  }
-                }
-              }
-
-              // Buttons, swatches, pills
-              const clickable = Array.from(
-                doc.querySelectorAll(
-                  'button, input[type="radio"], [role="radio"], [role="button"], .swatch, .option-btn, [data-size], [data-value], [data-color]',
-                ),
-              );
-              for (const el of clickable) {
-                const text = (
-                  el.textContent ||
-                  (el as HTMLInputElement).value ||
-                  el.getAttribute("data-value") ||
-                  el.getAttribute("data-size") ||
-                  el.getAttribute("data-color") ||
-                  ""
-                )
-                  .trim()
-                  .toLowerCase();
-                if (text === lowerVal) {
-                  (el as HTMLElement).focus();
-                  (el as HTMLElement).click();
-                }
-              }
-            });
-
-            await new Promise((r) => setTimeout(r, 200));
-          }
-
-          // 2. Click Add to Cart inside iframe
-          const buttonSelectors = [
-            'form[action*="cart"] button[type="submit"]',
-            'button[name="add"]',
-            'button[id*="add-to-cart" i]',
-            'button[class*="add-to-cart" i]',
-            'button[class*="single_add_to_cart" i]',
-            '[data-action="add-to-cart" i]',
-            '[data-testid*="add-to-cart" i]',
-            ".add-to-cart-btn",
-            ".single_add_to_cart_button",
-            ".product-form__submit",
-            "#AddToCart",
-          ];
-
-          let clicked = false;
-          for (const sel of buttonSelectors) {
-            const btn = doc.querySelector(sel) as HTMLElement;
-            if (btn && typeof btn.click === "function") {
-              btn.focus();
-              btn.click();
-              clicked = true;
-              break;
-            }
-          }
-
-          if (!clicked) {
-            const allBtns = Array.from(
-              doc.querySelectorAll(
-                'button, input[type="submit"], a[role="button"]',
-              ),
-            );
-            for (const b of allBtns) {
-              const txt = (b.textContent || "").trim().toLowerCase();
-              if (/add\s*to\s*cart|add\s*to\s*bag|buy\s*now/i.test(txt)) {
-                (b as HTMLElement).focus();
-                (b as HTMLElement).click();
-                clicked = true;
-                break;
-              }
-            }
-          }
-
-          if (clicked) {
-            await new Promise((r) => setTimeout(r, 600));
-
-            // Sync storage and events on parent window
-            window.dispatchEvent(new Event("storage"));
-            window.dispatchEvent(
-              new CustomEvent("cart:updated", { bubbles: true }),
-            );
-            document.dispatchEvent(
-              new CustomEvent("cart:updated", { bubbles: true }),
-            );
-
-            clearTimeout(timeoutId);
-            cleanup();
-            resolve(true);
-            return;
-          }
-
-          clearTimeout(timeoutId);
-          cleanup();
-          resolve(false);
-        } catch (err) {
-          console.warn(
-            "[Labto AI Cart] Background iframe execution error:",
-            err,
-          );
-          clearTimeout(timeoutId);
-          cleanup();
-          resolve(false);
-        }
-      };
-
-      document.body.appendChild(iframe);
-    } catch (err) {
-      console.warn("[Labto AI Cart] Background iframe setup error:", err);
-      resolve(false);
-    }
-  });
 }
