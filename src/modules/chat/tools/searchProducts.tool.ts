@@ -17,17 +17,44 @@ export async function searchProductsTool(
       : "";
     const domainFilter = cleanDomain ? `%${cleanDomain}%` : "";
 
-    // 1. Generate query embedding
+    // 1. Generate query embedding & run vector + keyword search in parallel (Hybrid RAG)
     const queryVector = await generateEmbedding(query);
     const isRealVector = queryVector && queryVector.some((v) => v !== 0);
 
-    let products: any[] = [];
+    const words = query
+      .toLowerCase()
+      .replace(/[^a-zA-Z0-9\u0980-\u09FF\s]/g, " ")
+      .split(/\s+/)
+      .filter((w) => w.length >= 3);
 
-    if (isRealVector) {
-      try {
-        const vectorStr = `[${queryVector.join(",")}]`;
-        // Try pgvector cosine distance search
-        const rawResults = await executeRawNeonQuery(
+    const orConditions: any[] = [
+      { title: { contains: query, mode: "insensitive" } },
+      { description: { contains: query, mode: "insensitive" } },
+      { category: { contains: query, mode: "insensitive" } },
+    ];
+
+    for (const w of words) {
+      orConditions.push({ title: { contains: w, mode: "insensitive" } });
+      orConditions.push({
+        description: { contains: w, mode: "insensitive" },
+      });
+    }
+
+    const whereConditions: any = {
+      merchantId,
+      inStock: true,
+      OR: orConditions,
+    };
+
+    if (cleanDomain) {
+      whereConditions.productUrl = {
+        contains: cleanDomain,
+        mode: "insensitive",
+      };
+    }
+
+    const vectorSearchPromise = isRealVector
+      ? executeRawNeonQuery(
           `SELECT id, "externalId", title, description, price, currency, "imageUrl", "productUrl", category, "inStock", "options", "variants",
                   (embedding <=> $1::vector) as distance
            FROM "Product"
@@ -35,55 +62,36 @@ export async function searchProductsTool(
              AND ($4 = '' OR "productUrl" ILIKE $4)
            ORDER BY distance ASC
            LIMIT $3`,
-          [vectorStr, merchantId, maxResults, domainFilter],
-        );
+          [`[${queryVector.join(",")}]`, merchantId, maxResults, domainFilter],
+        ).catch((e) => {
+          logger.warn("pgvector search fallback to ILIKE text query:", e);
+          return [] as any[];
+        })
+      : Promise.resolve([] as any[]);
 
-        if (rawResults && rawResults.length > 0) {
-          products = rawResults;
-        }
-      } catch (e) {
-        logger.warn("pgvector search fallback to ILIKE text query:", e);
-      }
-    }
-
-    // Fallback: If vector search returns empty, perform multi-word tokenized search
-    if (products.length === 0) {
-      const words = query
-        .toLowerCase()
-        .replace(/[^a-zA-Z0-9\u0980-\u09FF\s]/g, " ")
-        .split(/\s+/)
-        .filter((w) => w.length >= 3);
-
-      const orConditions: any[] = [
-        { title: { contains: query, mode: "insensitive" } },
-        { description: { contains: query, mode: "insensitive" } },
-        { category: { contains: query, mode: "insensitive" } },
-      ];
-
-      for (const w of words) {
-        orConditions.push({ title: { contains: w, mode: "insensitive" } });
-        orConditions.push({
-          description: { contains: w, mode: "insensitive" },
-        });
-      }
-
-      const whereConditions: any = {
-        merchantId,
-        inStock: true,
-        OR: orConditions,
-      };
-
-      if (cleanDomain) {
-        whereConditions.productUrl = {
-          contains: cleanDomain,
-          mode: "insensitive",
-        };
-      }
-
-      products = await prisma.product.findMany({
+    const keywordSearchPromise = prisma.product
+      .findMany({
         where: whereConditions,
         take: maxResults,
+      })
+      .catch((e) => {
+        logger.warn("Keyword product search error:", e);
+        return [] as any[];
       });
+
+    const [vectorResults, keywordResults] = await Promise.all([
+      vectorSearchPromise,
+      keywordSearchPromise,
+    ]);
+
+    const seenIds = new Set<string>();
+    const products: any[] = [];
+    for (const item of [...(vectorResults || []), ...(keywordResults || [])]) {
+      if (item?.id && !seenIds.has(item.id)) {
+        seenIds.add(item.id);
+        products.push(item);
+        if (products.length >= maxResults) break;
+      }
     }
 
     return products.map((p) => ({
