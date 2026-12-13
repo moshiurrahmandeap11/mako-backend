@@ -11,6 +11,7 @@ interface CachedResponse {
 
 const queryResponseCache = new Map<string, CachedResponse>();
 const CACHE_TTL_MS = 60 * 60 * 1000; // 1 hour
+const MAX_CACHE_ENTRIES = 500;
 
 export function getCachedResponse(
   merchantId: string,
@@ -25,10 +26,14 @@ export function getCachedResponse(
   const cacheKey = `${merchantId}:${normalizedQuery}`;
   const cached = queryResponseCache.get(cacheKey);
 
-  if (cached && Date.now() - cached.timestamp < CACHE_TTL_MS) {
-    return cached;
+  if (!cached) return null;
+
+  if (Date.now() - cached.timestamp >= CACHE_TTL_MS) {
+    queryResponseCache.delete(cacheKey);
+    return null;
   }
-  return null;
+
+  return cached;
 }
 
 export function setCachedResponse(
@@ -45,6 +50,24 @@ export function setCachedResponse(
   if (!normalizedQuery || !reply || reply.length >= 500) return;
 
   const cacheKey = `${merchantId}:${normalizedQuery}`;
+  const now = Date.now();
+
+  if (queryResponseCache.has(cacheKey)) {
+    queryResponseCache.delete(cacheKey);
+  } else if (queryResponseCache.size >= MAX_CACHE_ENTRIES) {
+    for (const [key, entry] of queryResponseCache.entries()) {
+      if (now - entry.timestamp >= CACHE_TTL_MS) {
+        queryResponseCache.delete(key);
+      }
+    }
+    if (queryResponseCache.size >= MAX_CACHE_ENTRIES) {
+      const oldestKey = queryResponseCache.keys().next().value;
+      if (oldestKey !== undefined) {
+        queryResponseCache.delete(oldestKey);
+      }
+    }
+  }
+
   queryResponseCache.set(cacheKey, {
     reply,
     thoughts: thoughts.slice(0, 2),
@@ -60,6 +83,6 @@ export function setCachedResponse(
       options: p.options,
       variants: p.variants,
     })),
-    timestamp: Date.now(),
+    timestamp: now,
   });
 }
