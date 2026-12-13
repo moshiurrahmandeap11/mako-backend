@@ -91,7 +91,10 @@ export async function addToCartTool(
       productUrl: product.productUrl,
       variantId: resolvedVariantId,
       quantity,
-      selectedOptions: selectedOptions || undefined,
+      selectedOptions:
+        Object.keys(cleanSelectedOptions).length > 0
+          ? cleanSelectedOptions
+          : undefined,
       options: productOptions || undefined,
       variants: productVariants || undefined,
       requiresSelection,
