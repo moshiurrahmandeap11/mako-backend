@@ -1,12 +1,31 @@
-import { keyRotator } from "../../../utils/keyRotator";
+import {
+  keyRotator,
+  LlmCompletionResult,
+  LlmToolCall,
+  LlmToolDefinition,
+} from "../../../utils/keyRotator";
 import { logger } from "../../../utils/logger";
+import { redactPII } from "../guards/chatGuards";
+import {
+  countProductsTool,
+  filterProductsTool,
+} from "../tools/catalogTools.tool";
+import { getProductDetailsTool } from "../tools/getProductDetails.tool";
+import { searchKnowledgeTool } from "../tools/searchKnowledge.tool";
 import { searchProductsTool } from "../tools/searchProducts.tool";
+
+export interface LlmSourceItem {
+  title: string;
+  url: string;
+  type: "product" | "knowledge" | "web";
+}
 
 export interface LlmExecutionResult {
   finalReply: string;
   estimatedTokens: number;
   thoughts: string[];
   retrievedProducts: any[];
+  sources: LlmSourceItem[];
 }
 
 type ProviderName = "openrouter" | "gemini" | "groq" | "claude";
@@ -16,6 +35,103 @@ const DEFAULT_PROVIDER_ORDER: ProviderName[] = [
   "gemini",
   "groq",
   "claude",
+];
+
+const MAX_TOOL_ROUNDS = 3;
+
+const READ_ONLY_TOOLS: LlmToolDefinition[] = [
+  {
+    name: "count_products",
+    description:
+      "Count the exact number of products in the merchant store catalog, optionally filtered by stock status or category.",
+    parameters: {
+      type: "object",
+      properties: {
+        inStockOnly: {
+          type: "boolean",
+          description: "If true, count only in-stock products; if false, only out-of-stock.",
+        },
+        category: {
+          type: "string",
+          description: "Optional category name filter.",
+        },
+      },
+    },
+  },
+  {
+    name: "filter_products",
+    description:
+      "Filter and sort store products by price range, category, stock availability, or keyword query.",
+    parameters: {
+      type: "object",
+      properties: {
+        query: { type: "string", description: "Optional search keyword." },
+        minPrice: { type: "number", description: "Minimum product price." },
+        maxPrice: { type: "number", description: "Maximum product price." },
+        category: { type: "string", description: "Category name filter." },
+        inStockOnly: {
+          type: "boolean",
+          description: "Filter by in-stock availability.",
+        },
+        sortBy: {
+          type: "string",
+          enum: ["price_asc", "price_desc", "newest", "title_asc"],
+          description: "Sort order for matching products.",
+        },
+        limit: {
+          type: "number",
+          description: "Max products to return (1-20, default 8).",
+        },
+      },
+    },
+  },
+  {
+    name: "get_product_details",
+    description:
+      "Fetch full details, price, stock status, options, and variants for a specific product by ID or title.",
+    parameters: {
+      type: "object",
+      properties: {
+        productIdOrTitle: {
+          type: "string",
+          description: "The product ID, externalId, or product title.",
+        },
+      },
+      required: ["productIdOrTitle"],
+    },
+  },
+  {
+    name: "search_products",
+    description:
+      "Semantic and keyword search across the merchant product catalog.",
+    parameters: {
+      type: "object",
+      properties: {
+        query: { type: "string", description: "Search query." },
+        maxResults: {
+          type: "number",
+          description: "Max number of results (default 5).",
+        },
+      },
+      required: ["query"],
+    },
+  },
+  {
+    name: "search_knowledge",
+    description:
+      "Search website knowledge base, policies, FAQs, services, and portfolio pages.",
+    parameters: {
+      type: "object",
+      properties: {
+        query: { type: "string", description: "Search query." },
+        maxResults: {
+          type: "number",
+          description: "Max number of knowledge chunks (default 5).",
+        },
+      },
+      required: ["query"],
+    },
+  },
 ];
 
 function getProviderOrder(preferredProvider?: string): ProviderName[] {
@@ -44,7 +160,7 @@ function sanitizeHistoryText(content: string): string {
         "[Image Attached]",
       );
   }
-  return text;
+  return redactPII(text);
 }
 
 function constructMessagesParam(
@@ -57,8 +173,9 @@ function constructMessagesParam(
     content: sanitizeHistoryText(m.content),
   }));
 
-  const formattedUserText = userMessage
-    ? `### User Input:\n${userMessage}`
+  const safeUserMessage = redactPII(userMessage);
+  const formattedUserText = safeUserMessage
+    ? `### User Input:\n${safeUserMessage}`
     : `Please analyze this attached image.`;
   const userContent = imageUrl
     ? [
@@ -71,51 +188,357 @@ function constructMessagesParam(
   return messagesParam;
 }
 
-function constructAnthropicMessagesParam(
-  conversationMessages: any[],
-  userMessage: string,
+function toAnthropicMessages(
+  loopMessages: any[],
   imageUrl?: string,
 ): any[] {
-  const anthropicMessages: any[] = conversationMessages.map((m) => ({
-    role: m.role === "user" ? ("user" as const) : ("assistant" as const),
-    content: sanitizeHistoryText(m.content),
-  }));
+  const anthropicMessages: any[] = [];
+  const lastUserIdx = loopMessages.reduce(
+    (acc, m, idx) => (m.role === "user" ? idx : acc),
+    -1,
+  );
 
-  const formattedUserText = userMessage
-    ? `### User Input:\n${userMessage}`
-    : `Please analyze this attached image.`;
+  for (let idx = 0; idx < loopMessages.length; idx++) {
+    const m = loopMessages[idx];
+    if (m.role === "system") continue;
 
-  if (imageUrl) {
-    const contentBlocks: any[] = [];
-    const dataMatch = imageUrl.match(/^data:(image\/[^;]+);base64,(.+)$/);
-    if (dataMatch) {
-      contentBlocks.push({
-        type: "image",
-        source: {
-          type: "base64",
-          media_type: dataMatch[1],
-          data: dataMatch[2],
-        },
-      });
-    } else if (/^https?:\/\//i.test(imageUrl)) {
-      contentBlocks.push({
-        type: "image",
-        source: {
-          type: "url",
-          url: imageUrl,
-        },
-      });
+    if (m.role === "user") {
+      let text = "";
+      if (typeof m.content === "string") {
+        text = m.content;
+      } else if (Array.isArray(m.content)) {
+        const textPart = m.content.find((p: any) => p?.type === "text");
+        text = textPart?.text || "Please analyze this attached image.";
+      }
+
+      if (idx === lastUserIdx && imageUrl) {
+        const contentBlocks: any[] = [];
+        const dataMatch = imageUrl.match(/^data:(image\/[^;]+);base64,(.+)$/);
+        if (dataMatch) {
+          contentBlocks.push({
+            type: "image",
+            source: {
+              type: "base64",
+              media_type: dataMatch[1],
+              data: dataMatch[2],
+            },
+          });
+        } else if (/^https?:\/\//i.test(imageUrl)) {
+          contentBlocks.push({
+            type: "image",
+            source: { type: "url", url: imageUrl },
+          });
+        }
+        contentBlocks.push({ type: "text", text });
+        anthropicMessages.push({ role: "user", content: contentBlocks });
+      } else {
+        anthropicMessages.push({ role: "user", content: text });
+      }
+    } else if (m.role === "assistant") {
+      if (Array.isArray(m.tool_calls) && m.tool_calls.length > 0) {
+        const blocks: any[] = [];
+        if (m.content) blocks.push({ type: "text", text: String(m.content) });
+        for (const tc of m.tool_calls) {
+          let inputObj = {};
+          try {
+            inputObj =
+              typeof tc.function?.arguments === "string"
+                ? JSON.parse(tc.function.arguments)
+                : tc.function?.arguments || {};
+          } catch {}
+          blocks.push({
+            type: "tool_use",
+            id: tc.id,
+            name: tc.function?.name || tc.name,
+            input: inputObj,
+          });
+        }
+        anthropicMessages.push({ role: "assistant", content: blocks });
+      } else {
+        anthropicMessages.push({
+          role: "assistant",
+          content: String(m.content || ""),
+        });
+      }
+    } else if (m.role === "tool") {
+      const toolResultBlock = {
+        type: "tool_result",
+        tool_use_id: m.tool_call_id,
+        content: String(m.content || ""),
+      };
+      const prev = anthropicMessages[anthropicMessages.length - 1];
+      if (
+        prev &&
+        prev.role === "user" &&
+        Array.isArray(prev.content) &&
+        prev.content[0]?.type === "tool_result"
+      ) {
+        prev.content.push(toolResultBlock);
+      } else {
+        anthropicMessages.push({ role: "user", content: [toolResultBlock] });
+      }
     }
-    contentBlocks.push({ type: "text", text: formattedUserText });
-    anthropicMessages.push({ role: "user" as const, content: contentBlocks });
-  } else {
-    anthropicMessages.push({
-      role: "user" as const,
-      content: formattedUserText,
-    });
   }
 
   return anthropicMessages;
+}
+
+async function executeReadOnlyTool(
+  merchantId: string,
+  call: LlmToolCall,
+  collectedProducts: any[],
+  collectedSources: LlmSourceItem[],
+): Promise<string> {
+  const args = call.arguments || {};
+  try {
+    if (call.name === "count_products") {
+      const res = await countProductsTool(
+        merchantId,
+        typeof args.inStockOnly === "boolean" ? args.inStockOnly : undefined,
+        typeof args.category === "string" ? args.category : undefined,
+      );
+      return JSON.stringify(res);
+    }
+
+    if (call.name === "filter_products") {
+      const items = await filterProductsTool(merchantId, {
+        query: typeof args.query === "string" ? args.query : undefined,
+        minPrice: typeof args.minPrice === "number" ? args.minPrice : undefined,
+        maxPrice: typeof args.maxPrice === "number" ? args.maxPrice : undefined,
+        category: typeof args.category === "string" ? args.category : undefined,
+        inStockOnly:
+          typeof args.inStockOnly === "boolean" ? args.inStockOnly : undefined,
+        sortBy: args.sortBy,
+        limit: typeof args.limit === "number" ? args.limit : 8,
+      });
+      for (const p of items) {
+        if (!collectedProducts.some((x) => x.id === p.id)) {
+          collectedProducts.push(p);
+        }
+        if (p.productUrl) {
+          collectedSources.push({
+            title: p.title,
+            url: p.productUrl,
+            type: "product",
+          });
+        }
+      }
+      return JSON.stringify(items);
+    }
+
+    if (call.name === "get_product_details") {
+      const product = await getProductDetailsTool(
+        merchantId,
+        String(args.productIdOrTitle || ""),
+      );
+      if (product) {
+        if (!collectedProducts.some((x) => x.id === product.id)) {
+          collectedProducts.push(product);
+        }
+        if (product.productUrl) {
+          collectedSources.push({
+            title: product.title,
+            url: product.productUrl,
+            type: "product",
+          });
+        }
+      }
+      return JSON.stringify(product || { error: "Product not found" });
+    }
+
+    if (call.name === "search_products") {
+      const items = await searchProductsTool(
+        merchantId,
+        String(args.query || ""),
+        typeof args.maxResults === "number"
+          ? Math.min(Math.max(args.maxResults, 1), 12)
+          : 5,
+      );
+      for (const p of items) {
+        if (!collectedProducts.some((x) => x.id === p.id)) {
+          collectedProducts.push(p);
+        }
+        if (p.productUrl) {
+          collectedSources.push({
+            title: p.title,
+            url: p.productUrl,
+            type: "product",
+          });
+        }
+      }
+      return JSON.stringify(items);
+    }
+
+    if (call.name === "search_knowledge") {
+      const chunks = await searchKnowledgeTool(
+        merchantId,
+        String(args.query || ""),
+        typeof args.maxResults === "number"
+          ? Math.min(Math.max(args.maxResults, 1), 10)
+          : 5,
+      );
+      for (const c of chunks) {
+        if (c.url) {
+          collectedSources.push({
+            title: c.url,
+            url: c.url,
+            type: "knowledge",
+          });
+        }
+      }
+      return JSON.stringify(chunks);
+    }
+
+    return JSON.stringify({ error: `Unknown tool: ${call.name}` });
+  } catch (err) {
+    logger.warn(`Read-only tool ${call.name} execution error:`, err);
+    return JSON.stringify({ error: "Tool execution failed" });
+  }
+}
+
+async function runProviderToolLoop(
+  provider: ProviderName,
+  merchantId: string,
+  systemPromptWithRag: string,
+  initialMessages: any[],
+  imageUrl: string | undefined,
+  onToken?: (token: string) => void,
+): Promise<{
+  content: string;
+  tokensUsed: number;
+  retrievedProducts: any[];
+  sources: LlmSourceItem[];
+}> {
+  const loopMessages = [...initialMessages];
+  let totalTokens = 0;
+  const collectedProducts: any[] = [];
+  const collectedSources: LlmSourceItem[] = [];
+
+  for (let round = 0; round <= MAX_TOOL_ROUNDS; round++) {
+    const allowTools = round < MAX_TOOL_ROUNDS ? READ_ONLY_TOOLS : undefined;
+    let res: LlmCompletionResult;
+
+    if (provider === "openrouter") {
+      res = onToken
+        ? await keyRotator.executeOpenRouterStream(
+            "meta-llama/llama-3.3-70b-instruct",
+            loopMessages,
+            onToken,
+            850,
+            allowTools,
+          )
+        : await keyRotator.executeOpenRouterCompletion(
+            "meta-llama/llama-3.3-70b-instruct",
+            loopMessages,
+            850,
+            allowTools,
+          );
+    } else if (provider === "gemini") {
+      res = onToken
+        ? await keyRotator.executeGeminiStream(
+            "gemini-1.5-flash",
+            loopMessages,
+            onToken,
+            850,
+            allowTools,
+          )
+        : await keyRotator.executeGeminiCompletion(
+            "gemini-1.5-flash",
+            loopMessages,
+            850,
+            allowTools,
+          );
+    } else if (provider === "groq") {
+      const model = imageUrl
+        ? "llama-3.2-11b-vision-preview"
+        : "openai/gpt-oss-120b";
+      res = onToken
+        ? await keyRotator.executeGroqStream(
+            model,
+            loopMessages,
+            onToken,
+            850,
+            allowTools,
+          )
+        : await keyRotator.executeGroqCompletion(
+            model,
+            loopMessages,
+            850,
+            allowTools,
+          );
+    } else {
+      const anthropicMsgs = toAnthropicMessages(loopMessages, imageUrl);
+      res = onToken
+        ? await keyRotator.executeAnthropicStream(
+            "claude-3-5-sonnet-20241022",
+            systemPromptWithRag,
+            anthropicMsgs,
+            onToken,
+            850,
+            allowTools,
+          )
+        : await keyRotator.executeAnthropicCompletion(
+            "claude-3-5-sonnet-20241022",
+            systemPromptWithRag,
+            anthropicMsgs,
+            850,
+            allowTools,
+          );
+    }
+
+    totalTokens += res.tokensUsed || 0;
+
+    if (!res.toolCalls || res.toolCalls.length === 0) {
+      return {
+        content: res.content,
+        tokensUsed: totalTokens,
+        retrievedProducts: collectedProducts,
+        sources: collectedSources,
+      };
+    }
+
+    loopMessages.push({
+      role: "assistant",
+      content: res.content || null,
+      tool_calls: res.toolCalls.map((tc) => ({
+        id: tc.id,
+        type: "function",
+        function: {
+          name: tc.name,
+          arguments: JSON.stringify(tc.arguments || {}),
+        },
+      })),
+    });
+
+    for (const call of res.toolCalls) {
+      const toolOutput = await executeReadOnlyTool(
+        merchantId,
+        call,
+        collectedProducts,
+        collectedSources,
+      );
+      loopMessages.push({
+        role: "tool",
+        tool_call_id: call.id,
+        name: call.name,
+        content: toolOutput,
+      });
+    }
+  }
+
+  return {
+    content: "",
+    tokensUsed: totalTokens,
+    retrievedProducts: collectedProducts,
+    sources: collectedSources,
+  };
+}
+
+function hasProviderKeys(provider: ProviderName): boolean {
+  if (provider === "openrouter") return keyRotator.hasOpenRouterKeys();
+  if (provider === "gemini") return keyRotator.hasGeminiKeys();
+  if (provider === "groq") return keyRotator.hasGroqKeys();
+  return keyRotator.hasAnthropicKeys();
 }
 
 async function runFallbackSearch(
@@ -153,6 +576,7 @@ export async function executeLlmCascade(
   let estimatedTokens = 0;
   let executionSuccess = false;
   let retrievedProducts: any[] = [];
+  let sources: LlmSourceItem[] = [];
 
   const providerOrder = getProviderOrder(preferredProvider);
   const messagesParam = constructMessagesParam(
@@ -167,72 +591,28 @@ export async function executeLlmCascade(
 
   for (const currentProvider of providerOrder) {
     if (executionSuccess) break;
+    if (!hasProviderKeys(currentProvider)) continue;
 
-    if (currentProvider === "openrouter" && keyRotator.hasOpenRouterKeys()) {
-      try {
-        const result = await keyRotator.executeOpenRouterCompletion(
-          "meta-llama/llama-3.3-70b-instruct",
-          fullMessages,
-          850,
-        );
+    try {
+      const result = await runProviderToolLoop(
+        currentProvider,
+        merchantId,
+        systemPromptWithRag,
+        fullMessages,
+        imageUrl,
+      );
+      if (result.content) {
         finalReply = result.content;
         estimatedTokens = result.tokensUsed;
+        retrievedProducts = result.retrievedProducts;
+        sources = result.sources;
         executionSuccess = true;
-      } catch (error) {
-        logger.error("OpenRouter provider pool failed, trying next:", error);
       }
-    } else if (currentProvider === "gemini" && keyRotator.hasGeminiKeys()) {
-      try {
-        const result = await keyRotator.executeGeminiCompletion(
-          "gemini-1.5-flash",
-          fullMessages,
-          850,
-        );
-        finalReply = result.content;
-        estimatedTokens = result.tokensUsed;
-        executionSuccess = true;
-      } catch (error) {
-        logger.error("Gemini provider pool failed, trying next:", error);
-      }
-    } else if (currentProvider === "groq" && keyRotator.hasGroqKeys()) {
-      try {
-        const model = imageUrl
-          ? "llama-3.2-11b-vision-preview"
-          : "openai/gpt-oss-120b";
-        const result = await keyRotator.executeGroqCompletion(
-          model,
-          fullMessages,
-          850,
-        );
-        finalReply = result.content;
-        estimatedTokens = result.tokensUsed;
-        executionSuccess = true;
-      } catch (error) {
-        logger.error("Groq provider pool failed, trying next:", error);
-      }
-    } else if (currentProvider === "claude" && keyRotator.hasAnthropicKeys()) {
-      try {
-        const anthropicMessages = constructAnthropicMessagesParam(
-          conversationMessages,
-          userMessage,
-          imageUrl,
-        );
-        const result = await keyRotator.executeAnthropicCompletion(
-          "claude-3-5-sonnet-20241022",
-          systemPromptWithRag,
-          anthropicMessages,
-          850,
-        );
-        finalReply = result.content;
-        estimatedTokens = result.tokensUsed;
-        executionSuccess = true;
-      } catch (error) {
-        logger.error("Anthropic provider pool failed, trying next:", error);
-      }
+    } catch (error) {
+      logger.error(`${currentProvider} provider pool failed, trying next:`, error);
     }
   }
 
-  // Fallback to local DB text search when API calls fail or keys are missing
   if (!executionSuccess || !finalReply) {
     const fallback = await runFallbackSearch(
       merchantId,
@@ -249,6 +629,7 @@ export async function executeLlmCascade(
     estimatedTokens,
     thoughts,
     retrievedProducts,
+    sources,
   };
 }
 
@@ -271,6 +652,7 @@ export async function executeLlmCascadeStream(
   let estimatedTokens = 0;
   let executionSuccess = false;
   let retrievedProducts: any[] = [];
+  let sources: LlmSourceItem[] = [];
 
   const providerOrder = getProviderOrder(preferredProvider);
   const messagesParam = constructMessagesParam(
@@ -285,76 +667,32 @@ export async function executeLlmCascadeStream(
 
   for (const currentProvider of providerOrder) {
     if (executionSuccess) break;
+    if (!hasProviderKeys(currentProvider)) continue;
 
-    if (currentProvider === "openrouter" && keyRotator.hasOpenRouterKeys()) {
-      try {
-        const result = await keyRotator.executeOpenRouterStream(
-          "meta-llama/llama-3.3-70b-instruct",
-          fullMessages,
-          onToken,
-          850,
-        );
+    try {
+      const result = await runProviderToolLoop(
+        currentProvider,
+        merchantId,
+        systemPromptWithRag,
+        fullMessages,
+        imageUrl,
+        onToken,
+      );
+      if (result.content) {
         finalReply = result.content;
         estimatedTokens = result.tokensUsed;
+        retrievedProducts = result.retrievedProducts;
+        sources = result.sources;
         executionSuccess = true;
-      } catch (error) {
-        logger.error("OpenRouter stream pool failed, trying next:", error);
       }
-    } else if (currentProvider === "gemini" && keyRotator.hasGeminiKeys()) {
-      try {
-        const result = await keyRotator.executeGeminiStream(
-          "gemini-1.5-flash",
-          fullMessages,
-          onToken,
-          850,
-        );
-        finalReply = result.content;
-        estimatedTokens = result.tokensUsed;
-        executionSuccess = true;
-      } catch (error) {
-        logger.error("Gemini stream pool failed, trying next:", error);
-      }
-    } else if (currentProvider === "groq" && keyRotator.hasGroqKeys()) {
-      try {
-        const model = imageUrl
-          ? "llama-3.2-11b-vision-preview"
-          : "openai/gpt-oss-120b";
-        const result = await keyRotator.executeGroqStream(
-          model,
-          fullMessages,
-          onToken,
-          850,
-        );
-        finalReply = result.content;
-        estimatedTokens = result.tokensUsed;
-        executionSuccess = true;
-      } catch (error) {
-        logger.error("Groq stream pool failed, trying next:", error);
-      }
-    } else if (currentProvider === "claude" && keyRotator.hasAnthropicKeys()) {
-      try {
-        const anthropicMessages = constructAnthropicMessagesParam(
-          conversationMessages,
-          userMessage,
-          imageUrl,
-        );
-        const result = await keyRotator.executeAnthropicStream(
-          "claude-3-5-sonnet-20241022",
-          systemPromptWithRag,
-          anthropicMessages,
-          onToken,
-          850,
-        );
-        finalReply = result.content;
-        estimatedTokens = result.tokensUsed;
-        executionSuccess = true;
-      } catch (error) {
-        logger.error("Anthropic stream pool failed, trying next:", error);
-      }
+    } catch (error) {
+      logger.error(
+        `${currentProvider} stream pool failed, trying next:`,
+        error,
+      );
     }
   }
 
-  // Fallback to local DB search
   if (!executionSuccess || !finalReply) {
     const fallback = await runFallbackSearch(
       merchantId,
@@ -372,5 +710,6 @@ export async function executeLlmCascadeStream(
     estimatedTokens,
     thoughts,
     retrievedProducts,
+    sources,
   };
 }
