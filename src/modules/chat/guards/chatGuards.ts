@@ -33,11 +33,3 @@ export function isRoleHijackingAttempt(message: string): boolean {
   ];
   return hijackPatterns.some((p) => p.test(clean));
 }
-
-/**
- * Out-of-scope requests are handled contextually by the LLM and RAG system prompt
- * across all languages and e-commerce domains without rigid keyword blocking.
- */
-export function isOutOfScopeRequest(_message: string): boolean {
-  return false;
-}
