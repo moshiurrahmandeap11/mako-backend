@@ -49,7 +49,7 @@ export async function generateEmbedding(text: string): Promise<number[]> {
           }
         }
       } catch (err: any) {
-        logger.warn(`[Embeddings] Gemini key (${key.substring(0, 10)}...) error: ${err.message || err}`);
+        logger.warn(`[Embeddings] Gemini key #${i + 1} error: ${err.message || err}`);
       }
     }
   }
@@ -58,7 +58,7 @@ export async function generateEmbedding(text: string): Promise<number[]> {
   if (openaiClients.length > 0) {
     const attempts = openaiClients.length;
     for (let i = 0; i < attempts; i++) {
-      const { client, key } = openaiClients[openaiIndex];
+      const { client } = openaiClients[openaiIndex];
       openaiIndex = (openaiIndex + 1) % openaiClients.length;
 
       try {
@@ -76,7 +76,7 @@ export async function generateEmbedding(text: string): Promise<number[]> {
         }
       } catch (error: any) {
         logger.warn(
-          `[Embeddings] OpenAI key (${key.substring(0, 8)}...) failed. Error: ${error.message || error}`
+          `[Embeddings] OpenAI key #${i + 1} failed. Error: ${error.message || error}`
         );
       }
     }
