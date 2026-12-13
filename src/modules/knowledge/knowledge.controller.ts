@@ -29,8 +29,10 @@ function isDomainAllowedForMerchant(
   return allowedDomains.some((rawAllowed) => {
     const cleanAllowed = normalizeHostname(rawAllowed);
     if (!cleanAllowed) return false;
+    if (cleanAllowed === "*") return true;
+    const rootAllowed = cleanAllowed.replace(/^\*\./, "");
     return (
-      cleanTarget === cleanAllowed || cleanTarget.endsWith(`.${cleanAllowed}`)
+      cleanTarget === rootAllowed || cleanTarget.endsWith(`.${rootAllowed}`)
     );
   });
 }
@@ -45,23 +47,30 @@ export async function listKnowledge(req: DashboardAuthRequest, res: Response) {
       return res.status(401).json({ error: "Unauthorized" });
     }
 
-    const [chunks, merchantUser] = await Promise.all([
-      prisma.knowledgeChunk.findMany({
-        where: { merchantId },
-        orderBy: { createdAt: "desc" },
-        take: 300,
-        select: {
-          id: true,
-          url: true,
-          content: true,
-          createdAt: true,
-        },
-      }),
-      prisma.user.findUnique({
-        where: { id: merchantId },
-        select: { allowedDomains: true },
-      }),
-    ]);
+    const [chunks, totalChunkCount, groupedSources, merchantUser] =
+      await Promise.all([
+        prisma.knowledgeChunk.findMany({
+          where: { merchantId },
+          orderBy: { createdAt: "desc" },
+          take: 300,
+          select: {
+            id: true,
+            url: true,
+            content: true,
+            createdAt: true,
+          },
+        }),
+        prisma.knowledgeChunk.count({ where: { merchantId } }),
+        prisma.knowledgeChunk.groupBy({
+          by: ["url"],
+          where: { merchantId },
+          _count: { _all: true },
+        }),
+        prisma.user.findUnique({
+          where: { id: merchantId },
+          select: { allowedDomains: true },
+        }),
+      ]);
 
     const allowedDomains = (merchantUser?.allowedDomains || [])
       .map(
@@ -75,20 +84,13 @@ export async function listKnowledge(req: DashboardAuthRequest, res: Response) {
       )
       .filter(Boolean);
 
-    // Extract unique source URLs and page stats
-    const sourceMap = new Map<string, number>();
-    for (const chunk of chunks) {
-      const count = sourceMap.get(chunk.url) || 0;
-      sourceMap.set(chunk.url, count + 1);
-    }
-
-    const sources = Array.from(sourceMap.entries()).map(([url, count]) => ({
-      url,
-      chunkCount: count,
+    const sources = groupedSources.map((g) => ({
+      url: g.url,
+      chunkCount: g._count._all,
     }));
 
     return res.json({
-      totalChunks: chunks.length,
+      totalChunks: totalChunkCount,
       totalPages: sources.length,
       allowedDomains: Array.from(new Set(allowedDomains)),
       sources,
@@ -448,18 +450,34 @@ export async function uploadDoc(req: DashboardAuthRequest, res: Response) {
       return res.status(400).json({ error: "Invalid textContent format" });
     }
 
+    if (
+      fileType === "docx" ||
+      fileType === "doc" ||
+      /\.(docx|doc)$/i.test(filename)
+    ) {
+      return res.status(400).json({
+        error:
+          "DOCX/DOC files are not supported yet. Please upload a .pdf, .txt, or .md file.",
+      });
+    }
+
     let extractedText = textContent || "";
 
-    // If PDF base64 provided, parse with pdf-parse
-    if (fileData && (fileType === "pdf" || filename.endsWith(".pdf"))) {
+    // If PDF base64 provided, parse with pdf-parse v2
+    if (fileData && (fileType === "pdf" || filename.toLowerCase().endsWith(".pdf"))) {
       try {
-        const pdfParse = require("pdf-parse");
+        const { PDFParse } = require("pdf-parse");
         const base64Clean = fileData
           .replace(/^data:application\/pdf;base64,/, "")
           .trim();
         const buffer = Buffer.from(base64Clean, "base64");
-        const parsed = await pdfParse(buffer);
-        extractedText = parsed.text || "";
+        const parser = new PDFParse({ data: buffer });
+        try {
+          const parsed = await parser.getText();
+          extractedText = parsed?.text || "";
+        } finally {
+          await parser.destroy().catch(() => {});
+        }
       } catch (err: any) {
         logger.error("PDF parsing error:", err);
         return res.status(400).json({ error: "Failed to parse PDF document" });
