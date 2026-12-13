@@ -198,15 +198,15 @@ function renderMarkdownText(text: string) {
     .replace(/data:image\/[^;]+;base64,[A-Za-z0-9+/=]+/g, "")
     .replace(/```[a-zA-Z0-9_-]*\n?([\s\S]*?)```/g, "$1")
     .replace(
-      /\*\*\s*\[([^\]]+)\]\s*\((https?:\/\/[^\s)]+|mailto:[^\s)]+|\/[^\s)]*)\)\s*\*\*/g,
+      /\*\*\s*\[([^\]]+)\]\s*\((https?:\/\/[^\s)]+|mailto:[^\s)]+|tel:[^\s)]+|\/[^\s)]*)\)\s*\*\*/g,
       "[$1]($2)",
     )
     .replace(
-      /\[\*\*([^*]+)\*\*\]\s*\((https?:\/\/[^\s)]+|mailto:[^\s)]+|\/[^\s)]*)\)/g,
+      /\[\*\*([^*]+)\*\*\]\s*\((https?:\/\/[^\s)]+|mailto:[^\s)]+|tel:[^\s)]+|\/[^\s)]*)\)/g,
       "[$1]($2)",
     )
     .replace(
-      /\[([^\]]+)\]\s*\((https?:\/\/[^\s)]+|mailto:[^\s)]+|\/[^\s)]*)\)/g,
+      /\[([^\]]+)\]\s*\((https?:\/\/[^\s)]+|mailto:[^\s)]+|tel:[^\s)]+|\/[^\s)]*)\)/g,
       "[$1]($2)",
     )
     .replace(/^#+\s*/gm, "")
@@ -221,7 +221,7 @@ function renderMarkdownText(text: string) {
 
   const parts = [];
   const regex =
-    /`([^`]+)`|\[([^\]]+)\]\((https?:\/\/[^\s)]+|mailto:[^\s)]+|\/[^\s)]*)\)|\*\*([^*]+)\*\*|(https?:\/\/[^\s<>)"]+)/g;
+    /`([^`]+)`|\[([^\]]+)\]\((https?:\/\/[^\s)]+|mailto:[^\s)]+|tel:[^\s)]+|\/[^\s)]*)\)|\*\*([^*]+)\*\*|(https?:\/\/[^\s<>)"]+)/g;
   let lastIndex = 0;
   let match;
 
@@ -250,10 +250,13 @@ function renderMarkdownText(text: string) {
     } else if (match[2] && match[3]) {
       let linkTitle = match[2].replace(/^\*+|\*+$/g, "").trim();
       const linkUrl = match[3];
-      const isEmail = linkUrl.startsWith("mailto:") || linkTitle.includes("@");
+      const isDirectAction =
+        linkUrl.startsWith("mailto:") ||
+        linkUrl.startsWith("tel:") ||
+        linkTitle.includes("@");
 
       // Only clean raw 24-character hexadecimal MongoDB/Prisma object IDs
-      if (!isEmail && /^[a-f0-9]{24}$/i.test(linkTitle)) {
+      if (!isDirectAction && /^[a-f0-9]{24}$/i.test(linkTitle)) {
         try {
           const u = new URL(linkUrl);
           if (
@@ -279,7 +282,7 @@ function renderMarkdownText(text: string) {
       parts.push(
         <a
           href={linkUrl}
-          target={isEmail ? "_self" : "_blank"}
+          target={isDirectAction ? "_self" : "_blank"}
           rel="noopener noreferrer"
           style={{
             color: "#0284c7",
@@ -1663,37 +1666,39 @@ export function ChatWidget({ api }: ChatWidgetProps) {
                               >
                                 {prod.title}
                               </div>
-                              <div
-                                style={{
-                                  display: "flex",
-                                  alignItems: "center",
-                                  justifyContent: "space-between",
-                                  gap: "6px",
-                                }}
-                              >
-                                <span
+                              {Number(prod.price || 0) > 0 && (
+                                <div
                                   style={{
-                                    fontSize: "12px",
-                                    fontWeight: "700",
-                                    color: primaryColor,
+                                    display: "flex",
+                                    alignItems: "center",
+                                    justifyContent: "space-between",
+                                    gap: "6px",
                                   }}
                                 >
-                                  {prod.currency === "USD" || !prod.currency
-                                    ? `$${Number(prod.price || 0).toFixed(2)}`
-                                    : `${prod.currency} ${Number(prod.price || 0).toFixed(2)}`}
-                                </span>
-                                {prod.inStock === false && (
                                   <span
                                     style={{
-                                      fontSize: "10px",
-                                      fontWeight: "600",
-                                      color: "#dc2626",
+                                      fontSize: "12px",
+                                      fontWeight: "700",
+                                      color: primaryColor,
                                     }}
                                   >
-                                    Out of stock
+                                    {prod.currency === "USD" || !prod.currency
+                                      ? `$${Number(prod.price || 0).toFixed(2)}`
+                                      : `${prod.currency} ${Number(prod.price || 0).toFixed(2)}`}
                                   </span>
-                                )}
-                              </div>
+                                  {prod.inStock === false && (
+                                    <span
+                                      style={{
+                                        fontSize: "10px",
+                                        fontWeight: "600",
+                                        color: "#dc2626",
+                                      }}
+                                    >
+                                      Out of stock
+                                    </span>
+                                  )}
+                                </div>
+                              )}
                               <div
                                 style={{
                                   display: "flex",
@@ -1721,7 +1726,9 @@ export function ChatWidget({ api }: ChatWidgetProps) {
                                     View
                                   </a>
                                 )}
-                                {canAddToCart && prod.inStock !== false && (
+                                {canAddToCart &&
+                                  prod.inStock !== false &&
+                                  Number(prod.price || 0) > 0 && (
                                   <button
                                     type="button"
                                     onClick={() => {

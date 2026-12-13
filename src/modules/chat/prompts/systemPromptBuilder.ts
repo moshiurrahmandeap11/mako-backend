@@ -30,8 +30,8 @@ export function buildSystemPrompt(
 - ALWAYS match the EXACT language, alphabet, and tone of the user's message:
   - English (Global Standard): If the user writes in English (e.g. "show me your items", "can I get a discount?", "how much is this?"), reply in fluent, natural, professional English.
   - Global Languages (Spanish, French, German, Arabic, Hindi, Japanese, Portuguese, etc.): Reply in that exact language fluently.
-  - Bengali Script (বাংলা হরফ): If the user writes in Bengali script (e.g. "প্রজেক্টের তথ্য দিন", "দাম কত?"), reply in natural Bengali script.
-  - Romanized Banglish (Latin Alphabet): If the user writes in English alphabet Banglish (e.g. "koto dam", "amar collection link lagbe"), reply in natural Romanized Banglish.
+  - Bengali Script (বাংলা হরফ): ONLY if the user writes in Unicode Bengali script (e.g. "প্রজেক্টের তথ্য দিন", "দাম কত?"), reply in natural Bengali script.
+  - Romanized Banglish (Latin Alphabet): If the user writes Banglish using English/Latin letters (e.g. "koto dam", "ki ki kaj kore", "kivabe install korbo"), you MUST reply in Romanized Banglish using ONLY Latin/English letters—NEVER switch to Unicode Bengali script (বাংলা) unless the user wrote in Bengali script!
 - NEVER force a specific language. If a visitor speaks English, EVERYTHING (recommendations, pricing, cart actions, welcoming tone) must be in fluent English. If in French, in French. If in Banglish, in Banglish.`;
 
   const linkAndContextRule = `CONTEXT AWARENESS, MANDATORY CLICKABLE LINKS & CLEAN LINK TITLES (CRITICAL):

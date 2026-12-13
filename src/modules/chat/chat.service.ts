@@ -471,11 +471,12 @@ export async function processChatMessage(
   let retrievedProducts = ragResult.retrievedProducts;
   const ragContext = ragResult.ragContext;
 
-  const merchantTotalProducts = await prisma.product.count({
-    where: { merchantId },
+  const merchantPaidProducts = await prisma.product.count({
+    where: { merchantId, price: { gt: 0 } },
   });
   const hasStoreProducts =
-    retrievedProducts.length > 0 || merchantTotalProducts > 0;
+    retrievedProducts.some((p) => Number(p?.price || 0) > 0) ||
+    merchantPaidProducts > 0;
   const systemPrompt = buildSystemPrompt(
     merchantName,
     effectiveDomain,
@@ -737,11 +738,12 @@ export async function processChatMessageStream(
   let retrievedProducts = ragResult.retrievedProducts;
   const ragContext = ragResult.ragContext;
 
-  const merchantTotalProducts = await prisma.product.count({
-    where: { merchantId },
+  const merchantPaidProducts = await prisma.product.count({
+    where: { merchantId, price: { gt: 0 } },
   });
   const hasStoreProducts =
-    retrievedProducts.length > 0 || merchantTotalProducts > 0;
+    retrievedProducts.some((p) => Number(p?.price || 0) > 0) ||
+    merchantPaidProducts > 0;
   const systemPrompt = buildSystemPrompt(
     merchantName,
     effectiveDomain,
