@@ -2,7 +2,7 @@ import { Response, NextFunction } from 'express';
 import { WidgetAuthRequest } from './authenticateWidget';
 import { prisma } from '../config/db';
 import { logger } from '../utils/logger';
-import { getPlanConfig, getBillingPeriodStart, CREDITS_PER_MESSAGE } from '../config/pricing';
+import { getPlanConfig, getBillingPeriodStart, isUnlimitedCredits, CREDITS_PER_MESSAGE } from '../config/pricing';
 
 export async function rateLimitWidget(
   req: WidgetAuthRequest,
@@ -19,7 +19,7 @@ export async function rateLimitWidget(
     const tier = merchant.planTier || 'FREE';
     const plan = getPlanConfig(tier);
 
-    if (plan.monthlyCredits === Infinity || tier === 'ENTERPRISE') {
+    if (isUnlimitedCredits(plan.monthlyCredits) || tier.toUpperCase() === 'ENTERPRISE') {
       return next();
     }
 
@@ -65,6 +65,13 @@ export async function rateLimitWidget(
       const needsWarning =
         !dbMerchant?.lastQuotaWarningEmailSentAt || dbMerchant.lastQuotaWarningEmailSentAt < refDate;
       if (needsWarning && dbMerchant?.email) {
+        await prisma.user
+          .update({
+            where: { id: merchant.id },
+            data: { lastQuotaWarningEmailSentAt: new Date() },
+          })
+          .catch((err) => logger.error('Failed to update lastQuotaWarningEmailSentAt:', err));
+
         const { sendQuotaWarningEmail } = await import('../utils/email');
         sendQuotaWarningEmail({
           to: dbMerchant.email,
@@ -73,13 +80,6 @@ export async function rateLimitWidget(
           limit: totalAllowedCredits,
           tier,
         }).catch((err) => logger.error('Failed to send quota warning email:', err));
-
-        prisma.user
-          .update({
-            where: { id: merchant.id },
-            data: { lastQuotaWarningEmailSentAt: new Date() },
-          })
-          .catch((err) => logger.error('Failed to update lastQuotaWarningEmailSentAt:', err));
       }
     }
 
@@ -92,6 +92,13 @@ export async function rateLimitWidget(
       const needsExceededAlert =
         !dbMerchant?.lastQuotaExceededEmailSentAt || dbMerchant.lastQuotaExceededEmailSentAt < refDate;
       if (needsExceededAlert && dbMerchant?.email) {
+        await prisma.user
+          .update({
+            where: { id: merchant.id },
+            data: { lastQuotaExceededEmailSentAt: new Date() },
+          })
+          .catch((err) => logger.error('Failed to update lastQuotaExceededEmailSentAt:', err));
+
         const { sendQuotaExceededEmail } = await import('../utils/email');
         sendQuotaExceededEmail({
           to: dbMerchant.email,
@@ -100,13 +107,6 @@ export async function rateLimitWidget(
           limit: totalAllowedCredits,
           tier,
         }).catch((err) => logger.error('Failed to send quota exceeded email:', err));
-
-        prisma.user
-          .update({
-            where: { id: merchant.id },
-            data: { lastQuotaExceededEmailSentAt: new Date() },
-          })
-          .catch((err) => logger.error('Failed to update lastQuotaExceededEmailSentAt:', err));
       }
 
       res.status(429).json({
