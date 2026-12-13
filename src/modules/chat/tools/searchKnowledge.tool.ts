@@ -14,49 +14,50 @@ export async function searchKnowledgeTool(
       ? `%${targetDomain.replace(/^https?:\/\//, "").split("/")[0]}%`
       : "";
 
-    // 1. Diverse Vector Similarity Search (Grouped & Partitioned by URL via local pgvector)
-    try {
-      const queryVector = await generateEmbedding(query);
-      const isRealVector = queryVector && queryVector.some((v) => v !== 0);
+    // 1. Hybrid Search: Run Vector Similarity Search + Keyword Search in parallel
+    const queryVector = await generateEmbedding(query);
+    const isRealVector = queryVector && queryVector.some((v) => v !== 0);
 
-      if (isRealVector) {
-        const vectorStr = `[${queryVector.join(",")}]`;
-        const rawResults: any[] = await prisma.$queryRawUnsafe(
-          `WITH RankedChunks AS (
-             SELECT id, url, content, 
-                    (embedding <=> $1::vector) as distance,
-                    ROW_NUMBER() OVER (PARTITION BY url ORDER BY (embedding <=> $1::vector) ASC) as rank_per_url
-             FROM "KnowledgeChunk"
-             WHERE "merchantId" = $2 
-               AND ($4 = '' OR url ILIKE $4 OR url ILIKE '%global%' OR url LIKE 'global://%' OR url LIKE 'doc:%' OR url LIKE 'custom-note%')
-               AND embedding IS NOT NULL
-           )
-           SELECT id, url, content, distance
-           FROM RankedChunks
-           ORDER BY rank_per_url ASC, distance ASC
-           LIMIT $3`,
-          vectorStr,
-          merchantId,
-          maxResults,
-          domainFilter,
-        );
+    const vectorPromise: Promise<any[]> = isRealVector
+      ? (async () => {
+          try {
+            const vectorStr = `[${queryVector.join(",")}]`;
+            const rawResults: any[] = await prisma.$queryRawUnsafe(
+              `WITH RankedChunks AS (
+                 SELECT id, url, content, 
+                        (embedding <=> $1::vector) as distance,
+                        ROW_NUMBER() OVER (PARTITION BY url ORDER BY (embedding <=> $1::vector) ASC) as rank_per_url
+                 FROM "KnowledgeChunk"
+                 WHERE "merchantId" = $2 
+                   AND ($4 = '' OR url ILIKE $4 OR url ILIKE '%global%' OR url LIKE 'global://%' OR url LIKE 'doc:%' OR url LIKE 'custom-note%')
+                   AND embedding IS NOT NULL
+               )
+               SELECT id, url, content, distance
+               FROM RankedChunks
+               ORDER BY rank_per_url ASC, distance ASC
+               LIMIT $3`,
+              vectorStr,
+              merchantId,
+              maxResults,
+              domainFilter,
+            );
+            return rawResults || [];
+          } catch (e) {
+            logger.error("Vector search error in searchKnowledgeTool:", e);
+            return [];
+          }
+        })()
+      : Promise.resolve([]);
 
-        if (rawResults && rawResults.length > 0) {
-          chunks = rawResults;
-        }
-      }
-    } catch (e) {
-      logger.error("Vector search error in searchKnowledgeTool:", e);
-    }
-
-    // 2. Keyword Search with Multi-URL Diversity Fallback
-    if (chunks.length === 0) {
+    const keywordPromise: Promise<any[]> = (async () => {
       try {
         const words = query
           .toLowerCase()
           .replace(/[^a-z0-9\s]/g, "")
           .split(/\s+/)
           .filter((w) => w.length >= 3);
+
+        if (words.length === 0) return [];
 
         const whereConditions: any = { merchantId };
         if (domainFilter) {
@@ -70,15 +71,13 @@ export async function searchKnowledgeTool(
           ];
         }
 
-        if (words.length > 0) {
-          const wordConditions = words.map((w) => ({
-            content: { contains: w, mode: "insensitive" as const },
-          }));
-          if (whereConditions.OR) {
-            whereConditions.AND = [{ OR: wordConditions }];
-          } else {
-            whereConditions.OR = wordConditions;
-          }
+        const wordConditions = words.map((w) => ({
+          content: { contains: w, mode: "insensitive" as const },
+        }));
+        if (whereConditions.OR) {
+          whereConditions.AND = [{ OR: wordConditions }];
+        } else {
+          whereConditions.OR = wordConditions;
         }
 
         const textResults = await prisma.knowledgeChunk.findMany({
@@ -87,31 +86,43 @@ export async function searchKnowledgeTool(
           orderBy: { createdAt: "desc" },
         });
 
-        if (textResults && textResults.length > 0) {
-          // Partition by URL to ensure multi-page diversity
-          const seenUrls = new Set<string>();
-          const diverseResults: any[] = [];
+        if (!textResults || textResults.length === 0) return [];
 
-          for (const item of textResults) {
-            if (!seenUrls.has(item.url)) {
-              seenUrls.add(item.url);
-              diverseResults.push(item);
-              if (diverseResults.length >= maxResults) break;
-            }
-          }
+        const seenUrls = new Set<string>();
+        const diverseResults: any[] = [];
 
-          // If still space, fill with remaining items
-          for (const item of textResults) {
+        for (const item of textResults) {
+          if (!seenUrls.has(item.url)) {
+            seenUrls.add(item.url);
+            diverseResults.push(item);
             if (diverseResults.length >= maxResults) break;
-            if (!diverseResults.includes(item)) {
-              diverseResults.push(item);
-            }
           }
-
-          chunks = diverseResults;
         }
+        for (const item of textResults) {
+          if (diverseResults.length >= maxResults) break;
+          if (!diverseResults.includes(item)) {
+            diverseResults.push(item);
+          }
+        }
+        return diverseResults;
       } catch (err) {
         logger.error("Keyword search error in searchKnowledgeTool:", err);
+        return [];
+      }
+    })();
+
+    const [vectorChunks, keywordChunks] = await Promise.all([
+      vectorPromise,
+      keywordPromise,
+    ]);
+
+    const seenKeys = new Set<string>();
+    for (const chunk of [...vectorChunks, ...keywordChunks]) {
+      const dedupKey = chunk.id || `${chunk.url}:${(chunk.content || "").slice(0, 120)}`;
+      if (!seenKeys.has(dedupKey)) {
+        seenKeys.add(dedupKey);
+        chunks.push(chunk);
+        if (chunks.length >= maxResults) break;
       }
     }
 
