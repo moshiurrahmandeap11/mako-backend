@@ -7,6 +7,7 @@ import {
   triggerBackgroundCrawl,
 } from "../../services/scraper.service";
 import { logger } from "../../utils/logger";
+import { invalidateMerchantCache } from "../chat/utils/chatCache";
 
 function normalizeHostname(raw: string): string {
   return raw
@@ -137,6 +138,7 @@ export async function scrapeUrl(req: DashboardAuthRequest, res: Response) {
       `Merchant ${merchantId} requested manual scrape of URL: ${parsedUrl.href}`,
     );
     const result = await scrapeSingleUrl(parsedUrl.href, merchantId);
+    invalidateMerchantCache(merchantId);
 
     return res.json({
       message: "Successfully scraped and indexed URL",
@@ -192,6 +194,7 @@ export async function addCustomKnowledge(
       content,
       finalSourceUrl,
     );
+    invalidateMerchantCache(merchantId);
 
     return res.json({
       message: "Knowledge chunk added successfully",
@@ -231,6 +234,7 @@ export async function deleteKnowledge(
         merchantId,
       },
     });
+    invalidateMerchantCache(merchantId);
 
     return res.json({ message: "Knowledge chunk deleted successfully" });
   } catch (error: any) {
@@ -266,6 +270,7 @@ export async function deleteAllKnowledge(
             ],
           },
         });
+        invalidateMerchantCache(merchantId);
         return res.json({
           message: "Global notes and documents deleted successfully",
         });
@@ -280,6 +285,7 @@ export async function deleteAllKnowledge(
             url: { contains: cleanDomain, mode: "insensitive" },
           },
         });
+        invalidateMerchantCache(merchantId);
         return res.json({
           message: `Knowledge chunks for ${domain} deleted successfully`,
         });
@@ -289,6 +295,7 @@ export async function deleteAllKnowledge(
     await prisma.knowledgeChunk.deleteMany({
       where: { merchantId },
     });
+    invalidateMerchantCache(merchantId);
 
     return res.json({ message: "All knowledge chunks deleted successfully" });
   } catch (error: any) {
@@ -371,6 +378,7 @@ export async function rescrapeAll(req: DashboardAuthRequest, res: Response) {
 
     // Launch non-blocking background crawler with mutex lock
     const crawlResult = triggerBackgroundCrawl(domainsToCrawl, merchantId);
+    invalidateMerchantCache(merchantId);
 
     return res.status(202).json({
       success: true,
@@ -528,6 +536,8 @@ export async function uploadDoc(req: DashboardAuthRequest, res: Response) {
 
       createdCount++;
     }
+
+    invalidateMerchantCache(merchantId);
 
     return res.json({
       message: "Document uploaded and indexed successfully",
