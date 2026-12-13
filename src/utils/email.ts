@@ -2,6 +2,15 @@ import nodemailer from "nodemailer";
 import { env } from "../config/env";
 import { logger } from "./logger";
 
+function escapeHtml(value: unknown): string {
+  return String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
 const isGmail = env.SMTP_HOST.includes("gmail");
 
 const transporter = nodemailer.createTransport(
@@ -166,7 +175,7 @@ export async function sendOtpEmail({
         <div class="title">${title}</div>
         <div class="subtitle">${messageText}</div>
         <div class="otp-box">
-          <div class="otp-code">${otp}</div>
+          <div class="otp-code">${escapeHtml(otp)}</div>
         </div>
         <div class="subtitle" style="font-size: 12px; margin-bottom: 0;">
           This code is valid for 10 minutes. If you did not request this, please ignore this email.
@@ -243,7 +252,7 @@ export async function sendQuotaWarningEmail({
         </div>
         <div class="title">Approaching Monthly AI Credits Limit</div>
         <div class="subtitle">
-          Hello ${name || "Merchant"}, your AI assistant has consumed <strong>${used.toLocaleString()}</strong> out of your <strong>${limit.toLocaleString()} monthly AI credits</strong> (${percentage}%) on the <strong>${tier}</strong> plan.
+          Hello ${escapeHtml(name || "Merchant")}, your AI assistant has consumed <strong>${used.toLocaleString()}</strong> out of your <strong>${limit.toLocaleString()} monthly AI credits</strong> (${percentage}%) on the <strong>${escapeHtml(tier)}</strong> plan.
         </div>
         <div class="progress-box">
           <div style="display: flex; justify-content: space-between; font-size: 13px;">
@@ -323,7 +332,7 @@ export async function sendQuotaExceededEmail({
         </div>
         <div class="title">Monthly AI Smart Credits Reached</div>
         <div class="subtitle">
-          Hello ${name || "Merchant"}, your AI assistant has reached its monthly limit of <strong>${limit.toLocaleString()} credits</strong> on the <strong>${tier}</strong> plan.
+          Hello ${escapeHtml(name || "Merchant")}, your AI assistant has reached its monthly limit of <strong>${limit.toLocaleString()} credits</strong> on the <strong>${escapeHtml(tier)}</strong> plan.
         </div>
         <div class="alert-box">
           <div style="display: flex; justify-content: space-between; font-size: 13px;">
@@ -400,10 +409,10 @@ export async function sendMaintenanceBroadcastEmail({
         </div>
         <div class="title">Platform Maintenance Notice</div>
         <div class="subtitle">
-          Hello ${name || "Merchant"},
+          Hello ${escapeHtml(name || "Merchant")},
         </div>
         <div class="notice-box">
-          <strong>Notice:</strong> ${customMsg}
+          <strong>Notice:</strong> ${escapeHtml(customMsg)}
         </div>
         <div class="subtitle">
           <div class="bullet">&bull; <strong>Data Safety:</strong> All your store product catalogs, knowledge bases, and conversation history are 100% safe and preserved.</div>
@@ -464,7 +473,7 @@ export async function sendNewsletterWelcomeEmail({
         ${emailBrandHeader}
         <div class="title">Welcome to Labto AI</div>
         <div class="subtitle">
-          Hello ${name ? name : "there"},<br><br>
+          Hello ${name ? escapeHtml(name) : "there"},<br><br>
           Thank you for subscribing to <strong>Labto AI</strong> updates! You're now on the list to receive our latest product release notes, intelligent AI assistant features, and platform updates for your websites and businesses.
         </div>
         <div class="footer">
