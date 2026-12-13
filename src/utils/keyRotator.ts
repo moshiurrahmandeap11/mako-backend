@@ -3,6 +3,51 @@ import OpenAI from "openai";
 import { env } from "../config/env";
 import { logger } from "./logger";
 
+export interface LlmToolDefinition {
+  name: string;
+  description: string;
+  parameters: Record<string, any>;
+}
+
+export interface LlmToolCall {
+  id: string;
+  name: string;
+  arguments: Record<string, any>;
+}
+
+export interface LlmCompletionResult {
+  content: string;
+  tokensUsed: number;
+  toolCalls?: LlmToolCall[];
+}
+
+function safeParseToolArgs(raw: unknown): Record<string, any> {
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+    return raw as Record<string, any>;
+  }
+  if (typeof raw === "string") {
+    try {
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === "object" ? parsed : {};
+    } catch {
+      return {};
+    }
+  }
+  return {};
+}
+
+function mapOpenAiTools(tools?: LlmToolDefinition[]) {
+  if (!tools || tools.length === 0) return undefined;
+  return tools.map((t) => ({
+    type: "function" as const,
+    function: {
+      name: t.name,
+      description: t.description,
+      parameters: t.parameters,
+    },
+  }));
+}
+
 export class KeyRotator {
   private groqClients: { client: OpenAI; key: string }[] = [];
   private openRouterClients: { client: OpenAI; key: string }[] = [];
@@ -119,7 +164,8 @@ export class KeyRotator {
     model: string,
     messages: any[],
     maxTokens: number = 380,
-  ): Promise<{ content: string; tokensUsed: number }> {
+    tools?: LlmToolDefinition[],
+  ): Promise<LlmCompletionResult> {
     if (this.groqClients.length === 0) {
       throw new Error("No Groq API keys available");
     }
@@ -131,19 +177,31 @@ export class KeyRotator {
 
       try {
         const targetModel = model || "openai/gpt-oss-120b";
+        const mappedTools = mapOpenAiTools(tools);
         const completion = await client.chat.completions.create(
           {
             model: targetModel,
             messages,
             max_tokens: maxTokens,
             temperature: 0.3,
+            ...(mappedTools ? { tools: mappedTools, tool_choice: "auto" as const } : {}),
           },
-          { timeout: 3500 },
+          { timeout: 5000 },
         );
 
-        const content = completion.choices[0]?.message?.content || "";
+        const msg = completion.choices[0]?.message;
+        const content = msg?.content || "";
         const tokensUsed = completion.usage?.total_tokens || 0;
-        return { content, tokensUsed };
+        const toolCalls: LlmToolCall[] = (msg?.tool_calls || []).map((tc: any) => ({
+          id: tc.id || `groq_${Date.now()}`,
+          name: tc.function?.name || "",
+          arguments: safeParseToolArgs(tc.function?.arguments),
+        }));
+        return {
+          content,
+          tokensUsed,
+          toolCalls: toolCalls.length > 0 ? toolCalls : undefined,
+        };
       } catch (error: any) {
         const isRateLimit =
           error?.status === 429 || error?.message?.includes("429");
@@ -207,7 +265,34 @@ export class KeyRotator {
       } else if (msg.role === "user") {
         contents.push({ role: "user", parts: toParts(msg.content) });
       } else if (msg.role === "assistant") {
-        contents.push({ role: "model", parts: toParts(msg.content) });
+        if (Array.isArray(msg.tool_calls) && msg.tool_calls.length > 0) {
+          const parts: any[] = [];
+          if (msg.content) parts.push({ text: String(msg.content) });
+          for (const tc of msg.tool_calls) {
+            parts.push({
+              functionCall: {
+                name: tc.function?.name || tc.name,
+                args: safeParseToolArgs(tc.function?.arguments ?? tc.arguments),
+              },
+            });
+          }
+          contents.push({ role: "model", parts });
+        } else {
+          contents.push({ role: "model", parts: toParts(msg.content) });
+        }
+      } else if (msg.role === "tool") {
+        const fnPart = {
+          functionResponse: {
+            name: msg.name,
+            response: { result: msg.content },
+          },
+        };
+        const last = contents[contents.length - 1];
+        if (last && last.role === "user" && last.parts?.[0]?.functionResponse) {
+          last.parts.push(fnPart);
+        } else {
+          contents.push({ role: "user", parts: [fnPart] });
+        }
       }
     }
     return { systemText, contents };
@@ -220,7 +305,8 @@ export class KeyRotator {
     model: string = "gemini-1.5-flash",
     messages: any[],
     maxTokens: number = 850,
-  ): Promise<{ content: string; tokensUsed: number }> {
+    tools?: LlmToolDefinition[],
+  ): Promise<LlmCompletionResult> {
     const geminiKeys = env.GEMINI_API_KEYS;
     if (geminiKeys.length === 0) {
       throw new Error("No Gemini API keys available");
@@ -246,11 +332,22 @@ export class KeyRotator {
         if (systemText) {
           bodyPayload.systemInstruction = { parts: [{ text: systemText }] };
         }
+        if (tools && tools.length > 0) {
+          bodyPayload.tools = [
+            {
+              functionDeclarations: tools.map((t) => ({
+                name: t.name,
+                description: t.description,
+                parameters: t.parameters,
+              })),
+            },
+          ];
+        }
 
         const resp = await fetch(url, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          signal: AbortSignal.timeout(3500),
+          signal: AbortSignal.timeout(5000),
           body: JSON.stringify(bodyPayload),
         });
 
@@ -264,9 +361,20 @@ export class KeyRotator {
               ? textParts.map((p: any) => p.text).join("")
               : parts[parts.length - 1]?.text || ""
           ).trim();
+          const toolCalls: LlmToolCall[] = parts
+            .filter((p: any) => p.functionCall)
+            .map((p: any, tcIdx: number) => ({
+              id: `gemini_${tcIdx}_${Date.now()}`,
+              name: p.functionCall.name,
+              arguments: safeParseToolArgs(p.functionCall.args),
+            }));
           const tokensUsed = data.usageMetadata?.totalTokenCount || 0;
-          if (content) {
-            return { content, tokensUsed };
+          if (content || toolCalls.length > 0) {
+            return {
+              content,
+              tokensUsed,
+              toolCalls: toolCalls.length > 0 ? toolCalls : undefined,
+            };
           }
         }
       } catch (error: any) {
@@ -286,7 +394,8 @@ export class KeyRotator {
     model: string,
     messages: any[],
     maxTokens: number = 380,
-  ): Promise<{ content: string; tokensUsed: number }> {
+    tools?: LlmToolDefinition[],
+  ): Promise<LlmCompletionResult> {
     if (this.openRouterClients.length === 0) {
       throw new Error("No OpenRouter API keys available");
     }
@@ -298,19 +407,31 @@ export class KeyRotator {
         (this.openRouterIndex + 1) % this.openRouterClients.length;
 
       try {
+        const mappedTools = mapOpenAiTools(tools);
         const completion = await client.chat.completions.create(
           {
             model,
             messages,
             max_tokens: maxTokens,
             temperature: 0.3,
+            ...(mappedTools ? { tools: mappedTools, tool_choice: "auto" as const } : {}),
           },
-          { timeout: 3500 },
+          { timeout: 5000 },
         );
 
-        const content = completion.choices[0]?.message?.content || "";
+        const msg = completion.choices[0]?.message;
+        const content = msg?.content || "";
         const tokensUsed = completion.usage?.total_tokens || 0;
-        return { content, tokensUsed };
+        const toolCalls: LlmToolCall[] = (msg?.tool_calls || []).map((tc: any) => ({
+          id: tc.id || `or_${Date.now()}`,
+          name: tc.function?.name || "",
+          arguments: safeParseToolArgs(tc.function?.arguments),
+        }));
+        return {
+          content,
+          tokensUsed,
+          toolCalls: toolCalls.length > 0 ? toolCalls : undefined,
+        };
       } catch (error: any) {
         const isRateLimit =
           error?.status === 429 || error?.message?.includes("429");
@@ -337,7 +458,8 @@ export class KeyRotator {
     systemPrompt: string,
     messages: any[],
     maxTokens: number = 380,
-  ): Promise<{ content: string; tokensUsed: number }> {
+    tools?: LlmToolDefinition[],
+  ): Promise<LlmCompletionResult> {
     if (this.anthropicClients.length === 0) {
       throw new Error("No Anthropic API keys available");
     }
@@ -356,16 +478,33 @@ export class KeyRotator {
             temperature: 0.3,
             system: systemPrompt,
             messages,
+            ...(tools && tools.length > 0
+              ? {
+                  tools: tools.map((t) => ({
+                    name: t.name,
+                    description: t.description,
+                    input_schema: t.parameters as any,
+                  })),
+                }
+              : {}),
           },
-          { timeout: 3500 },
+          { timeout: 5000 },
         );
 
         const textBlock = response.content.find((c) => c.type === "text");
         const content = textBlock && "text" in textBlock ? textBlock.text : "";
+        const toolCalls: LlmToolCall[] = response.content
+          .filter((c): c is Anthropic.ToolUseBlock => c.type === "tool_use")
+          .map((c) => ({
+            id: c.id,
+            name: c.name,
+            arguments: safeParseToolArgs(c.input),
+          }));
         return {
           content,
           tokensUsed:
             response.usage?.input_tokens + response.usage?.output_tokens || 0,
+          toolCalls: toolCalls.length > 0 ? toolCalls : undefined,
         };
       } catch (error: any) {
         const isRateLimit =
@@ -393,7 +532,8 @@ export class KeyRotator {
     messages: any[],
     onChunk: (chunk: string) => void,
     maxTokens: number = 550,
-  ): Promise<{ content: string; tokensUsed: number }> {
+    tools?: LlmToolDefinition[],
+  ): Promise<LlmCompletionResult> {
     if (this.groqClients.length === 0) {
       throw new Error("No Groq API keys available");
     }
@@ -405,6 +545,7 @@ export class KeyRotator {
 
       try {
         const targetModel = model || "openai/gpt-oss-120b";
+        const mappedTools = mapOpenAiTools(tools);
         const stream = await client.chat.completions.create(
           {
             model: targetModel,
@@ -412,21 +553,50 @@ export class KeyRotator {
             max_tokens: maxTokens,
             temperature: 0.3,
             stream: true,
+            ...(mappedTools ? { tools: mappedTools, tool_choice: "auto" as const } : {}),
           },
           { timeout: 8000 },
         );
 
         let fullContent = "";
+        const toolCallAcc = new Map<number, { id: string; name: string; rawArgs: string }>();
         for await (const chunk of stream) {
-          const delta = chunk.choices[0]?.delta?.content || "";
+          const deltaObj = chunk.choices[0]?.delta;
+          const delta = deltaObj?.content || "";
           if (delta) {
             fullContent += delta;
             onChunk(delta);
           }
+          if (Array.isArray(deltaObj?.tool_calls)) {
+            for (const tc of deltaObj.tool_calls) {
+              const idx = tc.index ?? 0;
+              const existing = toolCallAcc.get(idx) || {
+                id: tc.id || `groq_${idx}_${Date.now()}`,
+                name: "",
+                rawArgs: "",
+              };
+              if (tc.id) existing.id = tc.id;
+              if (tc.function?.name) existing.name += tc.function.name;
+              if (tc.function?.arguments) existing.rawArgs += tc.function.arguments;
+              toolCallAcc.set(idx, existing);
+            }
+          }
         }
 
+        const toolCalls: LlmToolCall[] = Array.from(toolCallAcc.values())
+          .filter((tc) => tc.name)
+          .map((tc) => ({
+            id: tc.id,
+            name: tc.name,
+            arguments: safeParseToolArgs(tc.rawArgs),
+          }));
+
         const estimatedTokens = Math.ceil(fullContent.length / 3.6);
-        return { content: fullContent, tokensUsed: estimatedTokens };
+        return {
+          content: fullContent,
+          tokensUsed: estimatedTokens,
+          toolCalls: toolCalls.length > 0 ? toolCalls : undefined,
+        };
       } catch (error: any) {
         const isRateLimit =
           error?.status === 429 || error?.message?.includes("429");
@@ -453,7 +623,8 @@ export class KeyRotator {
     messages: any[],
     onChunk: (chunk: string) => void,
     maxTokens: number = 850,
-  ): Promise<{ content: string; tokensUsed: number }> {
+    tools?: LlmToolDefinition[],
+  ): Promise<LlmCompletionResult> {
     const geminiKeys = env.GEMINI_API_KEYS;
     if (geminiKeys.length === 0) {
       throw new Error("No Gemini API keys available");
@@ -479,6 +650,17 @@ export class KeyRotator {
         if (systemText) {
           bodyPayload.systemInstruction = { parts: [{ text: systemText }] };
         }
+        if (tools && tools.length > 0) {
+          bodyPayload.tools = [
+            {
+              functionDeclarations: tools.map((t) => ({
+                name: t.name,
+                description: t.description,
+                parameters: t.parameters,
+              })),
+            },
+          ];
+        }
 
         const resp = await fetch(url, {
           method: "POST",
@@ -489,6 +671,7 @@ export class KeyRotator {
 
         if (resp.ok && resp.body) {
           let fullContent = "";
+          const toolCalls: LlmToolCall[] = [];
           const reader = resp.body.getReader();
           const decoder = new TextDecoder();
           let buffer = "";
@@ -518,6 +701,15 @@ export class KeyRotator {
                           onChunk(p.text);
                         }
                       }
+                      for (const p of parts) {
+                        if (p.functionCall) {
+                          toolCalls.push({
+                            id: `gemini_${toolCalls.length}_${Date.now()}`,
+                            name: p.functionCall.name,
+                            arguments: safeParseToolArgs(p.functionCall.args),
+                          });
+                        }
+                      }
                     } catch {}
                   }
                 }
@@ -527,9 +719,13 @@ export class KeyRotator {
             reader.releaseLock();
           }
 
-          if (fullContent) {
+          if (fullContent || toolCalls.length > 0) {
             const estimatedTokens = Math.ceil(fullContent.length / 3.6);
-            return { content: fullContent, tokensUsed: estimatedTokens };
+            return {
+              content: fullContent,
+              tokensUsed: estimatedTokens,
+              toolCalls: toolCalls.length > 0 ? toolCalls : undefined,
+            };
           }
         }
       } catch (error: any) {
@@ -544,8 +740,9 @@ export class KeyRotator {
       model,
       messages,
       maxTokens,
+      tools,
     );
-    if (nonStream.content) {
+    if (nonStream.content && !nonStream.toolCalls?.length) {
       onChunk(nonStream.content);
     }
     return nonStream;
@@ -559,7 +756,8 @@ export class KeyRotator {
     messages: any[],
     onChunk: (chunk: string) => void,
     maxTokens: number = 550,
-  ): Promise<{ content: string; tokensUsed: number }> {
+    tools?: LlmToolDefinition[],
+  ): Promise<LlmCompletionResult> {
     if (this.openRouterClients.length === 0) {
       throw new Error("No OpenRouter API keys available");
     }
@@ -571,6 +769,7 @@ export class KeyRotator {
         (this.openRouterIndex + 1) % this.openRouterClients.length;
 
       try {
+        const mappedTools = mapOpenAiTools(tools);
         const stream = await client.chat.completions.create(
           {
             model,
@@ -578,21 +777,50 @@ export class KeyRotator {
             max_tokens: maxTokens,
             temperature: 0.3,
             stream: true,
+            ...(mappedTools ? { tools: mappedTools, tool_choice: "auto" as const } : {}),
           },
           { timeout: 8000 },
         );
 
         let fullContent = "";
+        const toolCallAcc = new Map<number, { id: string; name: string; rawArgs: string }>();
         for await (const chunk of stream) {
-          const delta = chunk.choices[0]?.delta?.content || "";
+          const deltaObj = chunk.choices[0]?.delta;
+          const delta = deltaObj?.content || "";
           if (delta) {
             fullContent += delta;
             onChunk(delta);
           }
+          if (Array.isArray(deltaObj?.tool_calls)) {
+            for (const tc of deltaObj.tool_calls) {
+              const idx = tc.index ?? 0;
+              const existing = toolCallAcc.get(idx) || {
+                id: tc.id || `or_${idx}_${Date.now()}`,
+                name: "",
+                rawArgs: "",
+              };
+              if (tc.id) existing.id = tc.id;
+              if (tc.function?.name) existing.name += tc.function.name;
+              if (tc.function?.arguments) existing.rawArgs += tc.function.arguments;
+              toolCallAcc.set(idx, existing);
+            }
+          }
         }
 
+        const toolCalls: LlmToolCall[] = Array.from(toolCallAcc.values())
+          .filter((tc) => tc.name)
+          .map((tc) => ({
+            id: tc.id,
+            name: tc.name,
+            arguments: safeParseToolArgs(tc.rawArgs),
+          }));
+
         const estimatedTokens = Math.ceil(fullContent.length / 3.6);
-        return { content: fullContent, tokensUsed: estimatedTokens };
+        return {
+          content: fullContent,
+          tokensUsed: estimatedTokens,
+          toolCalls: toolCalls.length > 0 ? toolCalls : undefined,
+        };
       } catch (error: any) {
         const isRateLimit =
           error?.status === 429 || error?.message?.includes("429");
@@ -620,7 +848,8 @@ export class KeyRotator {
     messages: any[],
     onChunk: (chunk: string) => void,
     maxTokens: number = 550,
-  ): Promise<{ content: string; tokensUsed: number }> {
+    tools?: LlmToolDefinition[],
+  ): Promise<LlmCompletionResult> {
     if (this.anthropicClients.length === 0) {
       throw new Error("No Anthropic API keys available");
     }
@@ -638,6 +867,15 @@ export class KeyRotator {
           temperature: 0.3,
           system: systemPrompt,
           messages,
+          ...(tools && tools.length > 0
+            ? {
+                tools: tools.map((t) => ({
+                  name: t.name,
+                  description: t.description,
+                  input_schema: t.parameters as any,
+                })),
+              }
+            : {}),
         });
 
         let fullContent = "";
@@ -647,10 +885,21 @@ export class KeyRotator {
         });
 
         const finalMsg = await stream.finalMessage();
+        const toolCalls: LlmToolCall[] = finalMsg.content
+          .filter((c): c is Anthropic.ToolUseBlock => c.type === "tool_use")
+          .map((c) => ({
+            id: c.id,
+            name: c.name,
+            arguments: safeParseToolArgs(c.input),
+          }));
         const tokensUsed =
           (finalMsg.usage?.input_tokens || 0) +
           (finalMsg.usage?.output_tokens || 0);
-        return { content: fullContent, tokensUsed };
+        return {
+          content: fullContent,
+          tokensUsed,
+          toolCalls: toolCalls.length > 0 ? toolCalls : undefined,
+        };
       } catch (error: any) {
         const isRateLimit =
           error?.status === 429 || error?.message?.includes("429");
