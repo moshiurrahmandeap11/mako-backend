@@ -33,6 +33,14 @@ export async function getAdminPlatformSettings(
   }
 }
 
+const ALLOWED_SETTING_KEYS = new Set([
+  "maintenanceMode",
+  "maintenanceMessage",
+  "announcementBanner",
+  "allowNewSignups",
+  "defaultSignupCredits",
+]);
+
 export async function updateAdminPlatformSetting(
   req: DashboardAuthRequest,
   res: Response,
@@ -40,14 +48,16 @@ export async function updateAdminPlatformSetting(
   try {
     const { key, value } = req.body;
 
-    if (!key) {
-      res.status(400).json({ error: "Setting key is required." });
+    if (!key || typeof key !== "string" || !ALLOWED_SETTING_KEYS.has(key)) {
+      res.status(400).json({
+        error: `Invalid setting key. Allowed keys: ${Array.from(ALLOWED_SETTING_KEYS).join(", ")}`,
+      });
       return;
     }
 
     const updated = await (prisma as any).platformSetting.upsert({
-      where: { key: String(key) },
-      create: { key: String(key), value: value !== undefined ? value : true },
+      where: { key },
+      create: { key, value: value !== undefined ? value : true },
       update: { value: value !== undefined ? value : true },
     });
 
@@ -72,18 +82,30 @@ export async function updateAdminPlatformSetting(
             `[Maintenance] Broadcasting maintenance notice email to ${merchants.length} merchants...`,
           );
 
-          for (const m of merchants) {
-            if (m.email) {
-              sendMaintenanceBroadcastEmail({
-                to: m.email,
-                name: m.name || undefined,
-                message: String(customMessage),
-              }).catch((err) => {
-                logger.warn(
-                  `Failed to send maintenance email to ${m.email}:`,
-                  err?.message || err,
-                );
-              });
+          const BATCH_SIZE = 10;
+          const BATCH_DELAY_MS = 250;
+          const validMerchants = merchants.filter((m) => Boolean(m.email));
+
+          for (let i = 0; i < validMerchants.length; i += BATCH_SIZE) {
+            const batch = validMerchants.slice(i, i + BATCH_SIZE);
+            await Promise.allSettled(
+              batch.map((m) =>
+                sendMaintenanceBroadcastEmail({
+                  to: m.email,
+                  name: m.name || undefined,
+                  message: String(customMessage),
+                }).catch((err) => {
+                  logger.warn(
+                    `Failed to send maintenance email to ${m.email}:`,
+                    err?.message || err,
+                  );
+                }),
+              ),
+            );
+            if (i + BATCH_SIZE < validMerchants.length) {
+              await new Promise((resolve) =>
+                setTimeout(resolve, BATCH_DELAY_MS),
+              );
             }
           }
         } catch (broadcastErr) {
