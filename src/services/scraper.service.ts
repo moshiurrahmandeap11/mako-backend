@@ -6,6 +6,7 @@ import puppeteer from "puppeteer";
 import { prisma } from "../config/db";
 import { generateEmbedding } from "../utils/embeddings";
 import { logger } from "../utils/logger";
+import { invalidateMerchantCache } from "../modules/chat/utils/chatCache";
 
 export interface ScrapedProduct {
   externalId: string;
@@ -1686,6 +1687,8 @@ export async function scrapeWebsite(
   logger.info(
     `Scraper: Complete! Crawled ${visitedUrls.size} pages. Indexed ${allProductsFound.length} items and ${totalKnowledgeChunks} knowledge chunks.`,
   );
+
+  invalidateMerchantCache(merchantId);
 
   return {
     url: parsedUrl.href,
