@@ -30,10 +30,71 @@ const app = express();
 app.set("trust proxy", 1);
 
 // CORS Policy
-app.use(
-  cors({
-    origin: (origin, callback) => {
-      callback(null, true);
+const allowedDashboardOrigins = new Set(
+  [
+    env.FRONTEND_URL,
+    "https://labtoai.com",
+    "https://www.labtoai.com",
+    "https://mako-frontend.vercel.app",
+    "http://localhost:3000",
+    "http://localhost:3005",
+    "http://localhost:5173",
+    "http://127.0.0.1:3000",
+    "http://127.0.0.1:3005",
+    "http://127.0.0.1:5173",
+  ]
+    .filter(Boolean)
+    .map((o) => o.replace(/\/+$/, "")),
+);
+
+function isAllowedDashboardOrigin(origin: string): boolean {
+  const normalized = origin.replace(/\/+$/, "");
+  if (allowedDashboardOrigins.has(normalized)) {
+    return true;
+  }
+  if (
+    env.NODE_ENV !== "production" &&
+    /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(normalized)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+const corsOptionsDelegate: cors.CorsOptionsDelegate<express.Request> = (
+  req,
+  callback,
+) => {
+  const isPublicWidgetRoute =
+    req.path.startsWith("/api/widget") ||
+    req.path === "/widget.js" ||
+    req.path.startsWith("/public");
+
+  if (isPublicWidgetRoute) {
+    callback(null, {
+      origin: "*",
+      credentials: false,
+      methods: ["GET", "POST", "OPTIONS"],
+      allowedHeaders: [
+        "Content-Type",
+        "Authorization",
+        "X-Requested-With",
+        "Accept",
+        "Origin",
+        "x-api-key",
+        "X-API-KEY",
+      ],
+    });
+    return;
+  }
+
+  callback(null, {
+    origin: (origin, cb) => {
+      if (!origin || isAllowedDashboardOrigin(origin)) {
+        cb(null, true);
+      } else {
+        cb(null, false);
+      }
     },
     credentials: true,
     methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
@@ -45,12 +106,13 @@ app.use(
       "Origin",
       "x-api-key",
       "X-API-KEY",
-      "*",
     ],
     exposedHeaders: ["Content-Disposition"],
-  }),
-);
-app.options("*", cors() as any);
+  });
+};
+
+app.use(cors(corsOptionsDelegate));
+app.options("*", cors(corsOptionsDelegate) as any);
 
 // Better Auth route handler (must be mounted before body parsers)
 app.use("/api/auth", toNodeHandler(auth));
