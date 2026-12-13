@@ -7,6 +7,8 @@ import { uploadImageToCloudinary } from '../../services/cloudinary.service';
 const DEFAULT_GREETING_MESSAGE = 'Hi! How can I help you today?';
 const HEX_COLOR_REGEX = /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/;
 const ALLOWED_POSITIONS = new Set(['bottom-right', 'bottom-left', 'top-right', 'top-left']);
+const IMAGE_DATA_URI_REGEX = /^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i;
+const MAX_AVATAR_DATA_URI_LENGTH = 7 * 1024 * 1024; // ~5MB raw image in base64
 
 function isValidHttpUrl(value: string): boolean {
   try {
@@ -87,6 +89,26 @@ export async function updateConfig(req: DashboardAuthRequest, res: Response): Pr
       return;
     }
 
+    if (botName !== undefined && typeof botName !== 'string') {
+      res.status(400).json({ error: 'botName must be a string.' });
+      return;
+    }
+
+    if (greetingMessage !== undefined && typeof greetingMessage !== 'string') {
+      res.status(400).json({ error: 'greetingMessage must be a string.' });
+      return;
+    }
+
+    if (
+      suggestionChips !== undefined &&
+      (!Array.isArray(suggestionChips) ||
+        suggestionChips.length > 10 ||
+        suggestionChips.some((chip) => typeof chip !== 'string'))
+    ) {
+      res.status(400).json({ error: 'suggestionChips must be an array of up to 10 strings.' });
+      return;
+    }
+
     if (botAvatarUrl !== undefined && botAvatarUrl !== null && (typeof botAvatarUrl !== 'string' || !isValidHttpUrl(botAvatarUrl))) {
       res.status(400).json({ error: 'botAvatarUrl must be a valid http or https URL.' });
       return;
@@ -136,7 +158,17 @@ export async function uploadAvatar(req: DashboardAuthRequest, res: Response): Pr
     const { image, url } = req.body;
 
     let avatarUrl = url;
-    if (image) {
+    if (image !== undefined) {
+      if (
+        typeof image !== 'string' ||
+        image.length > MAX_AVATAR_DATA_URI_LENGTH ||
+        !IMAGE_DATA_URI_REGEX.test(image)
+      ) {
+        res.status(400).json({
+          error: 'image must be a valid base64 data URI (png, jpeg, webp, or gif) under 5MB.',
+        });
+        return;
+      }
       avatarUrl = await uploadImageToCloudinary(image, 'mako_avatars');
     } else if (url !== undefined) {
       if (typeof url !== 'string' || !isValidHttpUrl(url)) {
@@ -164,7 +196,7 @@ export async function uploadAvatar(req: DashboardAuthRequest, res: Response): Pr
     res.json({ message: 'Avatar uploaded successfully', avatarUrl, config });
   } catch (error: any) {
     logger.error('Upload Avatar Error:', error);
-    res.status(500).json({ error: error.message || 'Failed to upload avatar image.' });
+    res.status(500).json({ error: 'Failed to upload avatar image.' });
   }
 }
 
