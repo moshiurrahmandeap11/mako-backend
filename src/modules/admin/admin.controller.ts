@@ -1,7 +1,14 @@
 import { Response } from "express";
 import { prisma } from "../../config/db";
+import { PLAN_CONFIGS } from "../../config/pricing";
 import { DashboardAuthRequest } from "../../middleware/authenticateDashboard";
 import { logger } from "../../utils/logger";
+
+function getPlanMonthlyPriceUsd(tier: string): number {
+  const formatted = PLAN_CONFIGS[tier]?.priceFormatted || "";
+  const numeric = parseFloat(formatted.replace(/[^0-9.]/g, ""));
+  return Number.isFinite(numeric) ? numeric : 0;
+}
 
 export async function getAdminOverview(
   req: DashboardAuthRequest,
@@ -61,7 +68,9 @@ export async function getAdminOverview(
       totalTokens = totalMessages * 180;
     }
 
-    const estimatedMrr = starterTiers * 2 + proTiers * 5;
+    const estimatedMrr =
+      starterTiers * getPlanMonthlyPriceUsd("STARTER") +
+      proTiers * getPlanMonthlyPriceUsd("PRO");
 
     const metricsData = {
       totalMerchants,
@@ -121,7 +130,9 @@ export async function getAdminSubscriptions(
       ]);
 
     const totalPaid = starterCount + proCount + enterpriseCount;
-    const estimatedMrr = starterCount * 2 + proCount * 5;
+    const estimatedMrr =
+      starterCount * getPlanMonthlyPriceUsd("STARTER") +
+      proCount * getPlanMonthlyPriceUsd("PRO");
 
     res.json({
       totalPaid,
