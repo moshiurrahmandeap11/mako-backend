@@ -59,6 +59,12 @@ export const PLAN_CONFIGS: Record<string, PlanConfig> = {
   },
 };
 
+export const UNLIMITED_CREDITS = 999999999;
+
+export function isUnlimitedCredits(monthlyCredits: number): boolean {
+  return !Number.isFinite(monthlyCredits) || monthlyCredits >= UNLIMITED_CREDITS;
+}
+
 export function getPlanConfig(tier: string = 'FREE'): PlanConfig {
   const normalized = (tier || 'FREE').toUpperCase();
   return PLAN_CONFIGS[normalized] || PLAN_CONFIGS.FREE;
@@ -76,16 +82,24 @@ export function getBillingPeriodStart(merchant: {
     return null;
   }
 
-  // For paid plans: calculate start date of current rolling monthly billing cycle
+  // For paid plans: calculate start date of current rolling monthly billing cycle in UTC
   const anchorDate = merchant.subscriptionStart || merchant.createdAt || new Date();
+  const anchorDay = anchorDate.getUTCDate();
   const now = new Date();
+  const year = now.getUTCFullYear();
+  const month = now.getUTCMonth();
 
-  // Start with anchorDate's day of month in current month
-  let cycleStart = new Date(now.getFullYear(), now.getMonth(), anchorDate.getDate());
+  const makeClampedUtcDate = (y: number, m: number, day: number): Date => {
+    const lastDayOfMonth = new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
+    const clampedDay = Math.min(day, lastDayOfMonth);
+    return new Date(Date.UTC(y, m, clampedDay, 0, 0, 0, 0));
+  };
+
+  let cycleStart = makeClampedUtcDate(year, month, anchorDay);
 
   // If current date is before this month's anchor date, cycle started last month
   if (now < cycleStart) {
-    cycleStart = new Date(now.getFullYear(), now.getMonth() - 1, anchorDate.getDate());
+    cycleStart = makeClampedUtcDate(year, month - 1, anchorDay);
   }
 
   return cycleStart;
