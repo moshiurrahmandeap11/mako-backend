@@ -8,6 +8,7 @@ const requestTimestamps = new Map<string, number[]>();
 
 const WINDOW_MS = 60 * 1000; // 1 minute window
 const MAX_REQUESTS_PER_WINDOW = 20; // Max 20 requests per minute per client
+const MAX_MAP_ENTRIES = 10000; // Cap in-memory map size to prevent unbounded growth
 
 // Cleanup stale timestamps every 5 minutes to prevent memory leaks
 setInterval(() => {
@@ -29,9 +30,9 @@ export function rateLimitBurst(
 ): void {
   try {
     const clientKey =
-      (req.headers['x-forwarded-for'] as string) ||
+      req.ip ||
       req.socket.remoteAddress ||
-      req.body?.sessionId ||
+      (typeof req.body?.sessionId === 'string' ? req.body.sessionId : '') ||
       'unknown_client';
 
     const now = Date.now();
@@ -47,6 +48,13 @@ export function rateLimitBurst(
         retryAfterSeconds: 60,
       });
       return;
+    }
+
+    if (!requestTimestamps.has(clientKey) && requestTimestamps.size >= MAX_MAP_ENTRIES) {
+      const oldestKey = requestTimestamps.keys().next().value;
+      if (oldestKey !== undefined) {
+        requestTimestamps.delete(oldestKey);
+      }
     }
 
     recentTimestamps.push(now);
