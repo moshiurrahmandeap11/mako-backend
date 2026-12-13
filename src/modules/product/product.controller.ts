@@ -1,9 +1,38 @@
 import { Response } from "express";
 import { executeRawNeonQuery, prisma } from "../../config/db";
 import { DashboardAuthRequest } from "../../middleware/authenticateDashboard";
+import { normalizeDomain } from "../../utils/domain";
 import { generateEmbedding } from "../../utils/embeddings";
 import { logger } from "../../utils/logger";
 import { invalidateMerchantCache } from "../chat/utils/chatCache";
+
+function isValidHttpUrl(value: unknown): value is string {
+  if (typeof value !== "string" || !value.trim()) return false;
+  try {
+    const parsed = new URL(value.trim());
+    return parsed.protocol === "http:" || parsed.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
+function buildProductDomainFilter(domain: string) {
+  const clean = normalizeDomain(domain).replace(/^www\./, "");
+  if (!clean) return [];
+  const hosts = [clean, `www.${clean}`];
+  const conditions: any[] = [];
+  for (const h of hosts) {
+    conditions.push(
+      { productUrl: { equals: `https://${h}`, mode: "insensitive" } },
+      { productUrl: { startsWith: `https://${h}/`, mode: "insensitive" } },
+      { productUrl: { startsWith: `https://${h}:`, mode: "insensitive" } },
+      { productUrl: { equals: `http://${h}`, mode: "insensitive" } },
+      { productUrl: { startsWith: `http://${h}/`, mode: "insensitive" } },
+      { productUrl: { startsWith: `http://${h}:`, mode: "insensitive" } },
+    );
+  }
+  return conditions;
+}
 
 export async function createProduct(
   req: DashboardAuthRequest,
@@ -32,6 +61,22 @@ export async function createProduct(
       return;
     }
 
+    const numericPrice = Number(price);
+    if (!Number.isFinite(numericPrice) || numericPrice < 0) {
+      res.status(400).json({ error: "price must be a finite non-negative number." });
+      return;
+    }
+
+    if (!isValidHttpUrl(productUrl)) {
+      res.status(400).json({ error: "productUrl must be a valid http:// or https:// URL." });
+      return;
+    }
+
+    if (imageUrl !== undefined && imageUrl !== null && imageUrl !== "" && !isValidHttpUrl(imageUrl)) {
+      res.status(400).json({ error: "imageUrl must be a valid http:// or https:// URL." });
+      return;
+    }
+
     // Generate vector embedding
     const textToEmbed = `${title} ${description || ""} ${category || ""}`;
     const vector = await generateEmbedding(textToEmbed);
@@ -42,10 +87,10 @@ export async function createProduct(
         externalId: String(externalId),
         title,
         description,
-        price,
+        price: numericPrice,
         currency: currency || "USD",
-        imageUrl,
-        productUrl,
+        imageUrl: imageUrl ? String(imageUrl).trim() : imageUrl,
+        productUrl: String(productUrl).trim(),
         category,
         inStock: inStock !== undefined ? Boolean(inStock) : true,
       },
@@ -93,7 +138,10 @@ export async function listProducts(
       ];
     }
     if (domain && domain !== "all") {
-      where.productUrl = { contains: domain, mode: "insensitive" };
+      const domainOr = buildProductDomainFilter(domain);
+      if (domainOr.length > 0) {
+        where.AND = [...(where.AND || []), { OR: domainOr }];
+      }
     }
 
     const [products, total, allProductUrls, merchantUser] = await Promise.all([
@@ -164,6 +212,25 @@ export async function updateProduct(
       inStock,
     } = req.body;
 
+    let parsedUpdatePrice: number | undefined;
+    if (price !== undefined) {
+      parsedUpdatePrice = Number(price);
+      if (!Number.isFinite(parsedUpdatePrice) || parsedUpdatePrice < 0) {
+        res.status(400).json({ error: "price must be a finite non-negative number." });
+        return;
+      }
+    }
+
+    if (productUrl !== undefined && !isValidHttpUrl(productUrl)) {
+      res.status(400).json({ error: "productUrl must be a valid http:// or https:// URL." });
+      return;
+    }
+
+    if (imageUrl !== undefined && imageUrl !== null && imageUrl !== "" && !isValidHttpUrl(imageUrl)) {
+      res.status(400).json({ error: "imageUrl must be a valid http:// or https:// URL." });
+      return;
+    }
+
     const existingProduct = await prisma.product.findFirst({
       where: { id: productId, merchantId },
     });
@@ -178,10 +245,10 @@ export async function updateProduct(
       data: {
         ...(title !== undefined && { title }),
         ...(description !== undefined && { description }),
-        ...(price !== undefined && { price }),
+        ...(parsedUpdatePrice !== undefined && { price: parsedUpdatePrice }),
         ...(currency !== undefined && { currency }),
-        ...(imageUrl !== undefined && { imageUrl }),
-        ...(productUrl !== undefined && { productUrl }),
+        ...(imageUrl !== undefined && { imageUrl: imageUrl ? String(imageUrl).trim() : imageUrl }),
+        ...(productUrl !== undefined && { productUrl: String(productUrl).trim() }),
         ...(category !== undefined && { category }),
         ...(inStock !== undefined && { inStock }),
       },
@@ -284,7 +351,10 @@ export async function clearAllProducts(
 
     const whereClause: any = { merchantId };
     if (domain && domain !== "all") {
-      whereClause.productUrl = { contains: domain };
+      const domainOr = buildProductDomainFilter(domain);
+      if (domainOr.length > 0) {
+        whereClause.OR = domainOr;
+      }
     }
 
     const deleteResult = await prisma.product.deleteMany({
