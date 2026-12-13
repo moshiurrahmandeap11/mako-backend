@@ -4,6 +4,19 @@ import { logger } from '../../utils/logger';
 import { DashboardAuthRequest } from '../../middleware/authenticateDashboard';
 import { uploadImageToCloudinary } from '../../services/cloudinary.service';
 
+const DEFAULT_GREETING_MESSAGE = 'Hi! How can I help you today?';
+const HEX_COLOR_REGEX = /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/;
+const ALLOWED_POSITIONS = new Set(['bottom-right', 'bottom-left', 'top-right', 'top-left']);
+
+function isValidHttpUrl(value: string): boolean {
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
 export async function getConfig(req: DashboardAuthRequest, res: Response): Promise<void> {
   try {
     const merchantId = req.merchant?.id!;
@@ -19,7 +32,7 @@ export async function getConfig(req: DashboardAuthRequest, res: Response): Promi
           headerTextColor: '#222325',
           launcherBgColor: '#1DBF73',
           launcherIconColor: '#FFFFFF',
-          greetingMessage: 'Hi! How can I help you today?',
+          greetingMessage: DEFAULT_GREETING_MESSAGE,
           botName: 'AI Assistant',
           position: 'bottom-right',
           addToCartEnabled: true,
@@ -53,6 +66,32 @@ export async function updateConfig(req: DashboardAuthRequest, res: Response): Pr
       botAvatarUrl,
     } = req.body;
 
+    const colorFields: [string, unknown][] = [
+      ['primaryColor', primaryColor],
+      ['headerBgColor', headerBgColor],
+      ['headerTextColor', headerTextColor],
+      ['launcherBgColor', launcherBgColor],
+      ['launcherIconColor', launcherIconColor],
+    ];
+    for (const [fieldName, value] of colorFields) {
+      if (value !== undefined && (typeof value !== 'string' || !HEX_COLOR_REGEX.test(value))) {
+        res.status(400).json({ error: `${fieldName} must be a valid hex color (e.g. #1DBF73).` });
+        return;
+      }
+    }
+
+    if (position !== undefined && (typeof position !== 'string' || !ALLOWED_POSITIONS.has(position))) {
+      res.status(400).json({
+        error: 'position must be one of: bottom-right, bottom-left, top-right, top-left.',
+      });
+      return;
+    }
+
+    if (botAvatarUrl !== undefined && botAvatarUrl !== null && (typeof botAvatarUrl !== 'string' || !isValidHttpUrl(botAvatarUrl))) {
+      res.status(400).json({ error: 'botAvatarUrl must be a valid http or https URL.' });
+      return;
+    }
+
     const config = await prisma.widgetConfig.upsert({
       where: { merchantId },
       create: {
@@ -62,7 +101,7 @@ export async function updateConfig(req: DashboardAuthRequest, res: Response): Pr
         headerTextColor: headerTextColor || '#222325',
         launcherBgColor: launcherBgColor || '#1DBF73',
         launcherIconColor: launcherIconColor || '#FFFFFF',
-        greetingMessage: greetingMessage || 'Hi! How can I help you today?',
+        greetingMessage: greetingMessage || DEFAULT_GREETING_MESSAGE,
         botName: botName || 'AI Assistant',
         position: position || 'bottom-right',
         addToCartEnabled: addToCartEnabled !== undefined ? Boolean(addToCartEnabled) : true,
@@ -99,6 +138,11 @@ export async function uploadAvatar(req: DashboardAuthRequest, res: Response): Pr
     let avatarUrl = url;
     if (image) {
       avatarUrl = await uploadImageToCloudinary(image, 'mako_avatars');
+    } else if (url !== undefined) {
+      if (typeof url !== 'string' || !isValidHttpUrl(url)) {
+        res.status(400).json({ error: 'Avatar URL must use http:// or https://.' });
+        return;
+      }
     }
 
     if (!avatarUrl) {
@@ -134,7 +178,7 @@ export async function resetConfig(req: DashboardAuthRequest, res: Response): Pro
       headerTextColor: '#222325',
       launcherBgColor: '#1DBF73',
       launcherIconColor: '#FFFFFF',
-      greetingMessage: 'Hi! How can I help you shop today?',
+      greetingMessage: DEFAULT_GREETING_MESSAGE,
       botName: 'AI Assistant',
       position: 'bottom-right',
       addToCartEnabled: true,
