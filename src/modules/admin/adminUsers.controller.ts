@@ -13,8 +13,12 @@ export async function getAdminMerchants(
   try {
     const search = req.query.search ? String(req.query.search).trim() : "";
     const tier = req.query.tier ? String(req.query.tier).toUpperCase() : "ALL";
-    const page = parseInt(String(req.query.page || "1"), 10);
-    const limit = parseInt(String(req.query.limit || "10"), 10);
+    const rawPage = parseInt(String(req.query.page || "1"), 10);
+    const rawLimit = parseInt(String(req.query.limit || "10"), 10);
+    const page = Number.isFinite(rawPage) && rawPage >= 1 ? rawPage : 1;
+    const limit = Number.isFinite(rawLimit)
+      ? Math.min(100, Math.max(1, rawLimit))
+      : 10;
     const skip = (page - 1) * limit;
 
     const where: any = {};
@@ -115,8 +119,33 @@ export async function getAdminMerchantDetails(
     const merchantId = String(req.params.merchantId);
     const merchant = await prisma.user.findUnique({
       where: { id: merchantId },
-      include: {
-        apiKeys: true,
+      select: {
+        id: true,
+        name: true,
+        email: true,
+        role: true,
+        planTier: true,
+        allowedDomains: true,
+        extraCredits: true,
+        rolloverCredits: true,
+        createdAt: true,
+        updatedAt: true,
+        emailVerified: true,
+        stripeCustomerId: true,
+        stripeSubscriptionId: true,
+        subscriptionStatus: true,
+        subscriptionStart: true,
+        apiKeys: {
+          select: {
+            id: true,
+            name: true,
+            keyPrefix: true,
+            template: true,
+            isActive: true,
+            createdAt: true,
+            lastUsedAt: true,
+          },
+        },
         widgetConfig: true,
         _count: {
           select: {
@@ -177,6 +206,14 @@ export async function updateMerchantPlan(
     const updated = await prisma.user.update({
       where: { id: merchantId },
       data: { planTier },
+      select: {
+        id: true,
+        name: true,
+        email: true,
+        role: true,
+        planTier: true,
+        extraCredits: true,
+      },
     });
 
     clearPlanTierCache(merchantId);
@@ -187,7 +224,11 @@ export async function updateMerchantPlan(
       message: `Plan updated to ${planTier} successfully.`,
       merchant: updated,
     });
-  } catch (error) {
+  } catch (error: any) {
+    if (error?.code === "P2025") {
+      res.status(404).json({ error: "Merchant not found." });
+      return;
+    }
     logger.error("Admin Update Plan Error:", error);
     res.status(500).json({ error: "Failed to update merchant plan." });
   }
@@ -201,17 +242,33 @@ export async function updateMerchantCredits(
     const merchantId = String(req.params.merchantId);
     const { extraCredits } = req.body;
 
-    const creditsNum = parseInt(String(extraCredits), 10);
-    if (isNaN(creditsNum) || creditsNum < 0) {
-      res
-        .status(400)
-        .json({ error: "Invalid credits amount. Must be a positive integer." });
+    const MAX_EXTRA_CREDITS = 10_000_000;
+    const creditsNum = Number(extraCredits);
+    if (
+      extraCredits === undefined ||
+      extraCredits === null ||
+      extraCredits === "" ||
+      !Number.isInteger(creditsNum) ||
+      creditsNum < 0 ||
+      creditsNum > MAX_EXTRA_CREDITS
+    ) {
+      res.status(400).json({
+        error: `Invalid credits amount. Must be an integer between 0 and ${MAX_EXTRA_CREDITS}.`,
+      });
       return;
     }
 
     const updated = await prisma.user.update({
       where: { id: merchantId },
       data: { extraCredits: creditsNum },
+      select: {
+        id: true,
+        name: true,
+        email: true,
+        role: true,
+        planTier: true,
+        extraCredits: true,
+      },
     });
 
     clearPlanTierCache(merchantId);
@@ -224,7 +281,11 @@ export async function updateMerchantCredits(
       message: `Extra credits set to ${creditsNum} successfully.`,
       merchant: updated,
     });
-  } catch (error) {
+  } catch (error: any) {
+    if (error?.code === "P2025") {
+      res.status(404).json({ error: "Merchant not found." });
+      return;
+    }
     logger.error("Admin Update Credits Error:", error);
     res.status(500).json({ error: "Failed to update extra credits." });
   }
@@ -245,9 +306,24 @@ export async function toggleMerchantRole(
       return;
     }
 
+    if (req.merchant?.id === merchantId && role !== "ADMIN") {
+      res
+        .status(400)
+        .json({ error: "You cannot demote your own admin account." });
+      return;
+    }
+
     const updated = await prisma.user.update({
       where: { id: merchantId },
       data: { role },
+      select: {
+        id: true,
+        name: true,
+        email: true,
+        role: true,
+        planTier: true,
+        extraCredits: true,
+      },
     });
 
     clearPlanTierCache(merchantId);
@@ -258,7 +334,11 @@ export async function toggleMerchantRole(
       message: `User role updated to ${role} successfully.`,
       merchant: updated,
     });
-  } catch (error) {
+  } catch (error: any) {
+    if (error?.code === "P2025") {
+      res.status(404).json({ error: "Merchant not found." });
+      return;
+    }
     logger.error("Admin Toggle Role Error:", error);
     res.status(500).json({ error: "Failed to update user role." });
   }
