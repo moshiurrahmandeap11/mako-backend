@@ -22,12 +22,12 @@ export async function authenticateWidget(
   next: NextFunction,
 ): Promise<void> {
   try {
-    const rawApiKey = (req.headers["x-api-key"] || req.query.apiKey) as string;
+    const rawApiKey = req.headers["x-api-key"] as string;
 
     if (!rawApiKey) {
       res
         .status(401)
-        .json({ error: "Missing x-api-key header or apiKey query parameter." });
+        .json({ error: "Missing x-api-key header." });
       return;
     }
 
@@ -69,36 +69,39 @@ export async function authenticateWidget(
       ...(apiKeyRecord.merchant?.allowedDomains || []),
     ];
     const allowedDomains = [...new Set(combinedDomains)];
+    const hasWildcard = allowedDomains.some(
+      (rawDomain) => normalizeDomain(rawDomain) === "*",
+    );
     const isDomainAllowed =
       allowedDomains.length === 0 || // empty allowedDomains means all domains allowed (for initial setup/dev)
-      allowedDomains.some((rawDomain) => {
-        const cleanDomain = normalizeDomain(rawDomain);
-        if (!cleanDomain || cleanDomain === "*") return true;
-        if (cleanDomain === reqDomain) return true;
+      hasWildcard ||
+      (Boolean(reqDomain) &&
+        allowedDomains.some((rawDomain) => {
+          const cleanDomain = normalizeDomain(rawDomain);
+          if (!cleanDomain) return false;
+          if (cleanDomain === reqDomain) return true;
 
-        // Localhost / 127.0.0.1 alias support
-        if (
-          (cleanDomain === "localhost" || cleanDomain === "127.0.0.1") &&
-          (reqDomain === "localhost" || reqDomain === "127.0.0.1")
-        ) {
-          return true;
-        }
+          // Localhost / 127.0.0.1 alias support
+          if (
+            (cleanDomain === "localhost" || cleanDomain === "127.0.0.1") &&
+            (reqDomain === "localhost" || reqDomain === "127.0.0.1")
+          ) {
+            return true;
+          }
 
-        // Subdomain / wildcard support (*.example.com or example.com matching sub.example.com)
-        const rootDomain = cleanDomain.replace(/^\*\./, "");
-        return reqDomain === rootDomain || reqDomain.endsWith(`.${rootDomain}`);
-      });
+          // Subdomain / wildcard support (*.example.com or example.com matching sub.example.com)
+          const rootDomain = cleanDomain.replace(/^\*\./, "");
+          return reqDomain === rootDomain || reqDomain.endsWith(`.${rootDomain}`);
+        }));
 
-    if (
-      process.env.NODE_ENV === "production" &&
-      !isDomainAllowed &&
-      reqDomain
-    ) {
+    if (process.env.NODE_ENV === "production" && !isDomainAllowed) {
       logger.warn(
-        `Widget API domain rejected. Request Domain: ${reqDomain}, Allowed: ${allowedDomains.join(",")}`,
+        `Widget API domain rejected. Request Domain: ${reqDomain || "(none)"}, Allowed: ${allowedDomains.join(",")}`,
       );
       res.status(403).json({
-        error: `Domain '${reqDomain}' is not whitelisted for this API key.`,
+        error: reqDomain
+          ? `Domain '${reqDomain}' is not whitelisted for this API key.`
+          : "Origin or Referer header is required for this API key.",
       });
       return;
     }
