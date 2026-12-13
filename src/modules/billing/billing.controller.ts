@@ -189,11 +189,35 @@ export async function createPortalSession(
   }
 }
 
+const WEBHOOK_TIMESTAMP_TOLERANCE_SEC = 300; // 5 minutes
+const MAX_IDEMPOTENCY_CACHE = 5000;
+const processedWebhookEvents = new Set<string>();
+const verifiedCheckoutSessions = new Set<string>();
+
+function addToBoundedSet(set: Set<string>, key: string) {
+  if (set.size >= MAX_IDEMPOTENCY_CACHE) {
+    const oldest = set.values().next().value;
+    if (oldest !== undefined) set.delete(oldest);
+  }
+  set.add(key);
+}
+
+function timingSafeEqualStr(a: string, b: string): boolean {
+  const bufA = Buffer.from(a);
+  const bufB = Buffer.from(b);
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
 function verifyPolarWebhookSignature(
   req: Request,
   rawBody: string | Buffer,
 ): boolean {
   if (!env.POLAR_WEBHOOK_SECRET) {
+    if (env.NODE_ENV === "production") {
+      logger.error("POLAR_WEBHOOK_SECRET is missing in production; rejecting webhook.");
+      return false;
+    }
     logger.warn(
       "POLAR_WEBHOOK_SECRET not set; skipping webhook HMAC signature check in dev mode.",
     );
@@ -204,52 +228,59 @@ function verifyPolarWebhookSignature(
   const webhookTimestamp = req.headers["webhook-timestamp"] as string;
   const webhookSignature = req.headers["webhook-signature"] as string;
 
-  if (!webhookSignature) {
-    logger.warn("Missing webhook-signature header on Polar webhook.");
+  if (!webhookId || !webhookTimestamp || !webhookSignature) {
+    logger.warn("Missing required Standard Webhook headers on Polar webhook.");
+    return false;
+  }
+
+  const tsSeconds = Number(webhookTimestamp);
+  if (!Number.isFinite(tsSeconds)) {
+    logger.warn("Invalid webhook-timestamp header on Polar webhook.");
+    return false;
+  }
+
+  const nowSeconds = Math.floor(Date.now() / 1000);
+  if (Math.abs(nowSeconds - tsSeconds) > WEBHOOK_TIMESTAMP_TOLERANCE_SEC) {
+    logger.warn("Stale webhook-timestamp on Polar webhook (> 5 minutes).");
     return false;
   }
 
   try {
-    const secret = env.POLAR_WEBHOOK_SECRET.startsWith("whsec_")
+    const secretStr = env.POLAR_WEBHOOK_SECRET.startsWith("whsec_")
       ? env.POLAR_WEBHOOK_SECRET.substring(6)
       : env.POLAR_WEBHOOK_SECRET;
 
-    // Standard Webhook HMAC signature format
     const bodyStr = Buffer.isBuffer(rawBody)
       ? rawBody.toString("utf-8")
       : String(rawBody);
-    const toSign =
-      webhookId && webhookTimestamp
-        ? `${webhookId}.${webhookTimestamp}.${bodyStr}`
-        : bodyStr;
+    const toSign = `${webhookId}.${webhookTimestamp}.${bodyStr}`;
 
-    const hmac = crypto
-      .createHmac("sha256", secret)
-      .update(toSign)
-      .digest("hex");
-    const base64Hmac = crypto
-      .createHmac("sha256", secret)
-      .update(toSign)
-      .digest("base64");
+    // Standard Webhooks base64-decodes whsec_ secrets, while some setups use raw UTF-8
+    const candidateKeys: (string | Buffer)[] = [secretStr];
+    if (env.POLAR_WEBHOOK_SECRET.startsWith("whsec_")) {
+      candidateKeys.unshift(Buffer.from(secretStr, "base64"));
+    }
 
-    const signatureParts = webhookSignature.split(" ");
+    const expectedSignatures: string[] = [];
+    for (const key of candidateKeys) {
+      expectedSignatures.push(
+        crypto.createHmac("sha256", key).update(toSign).digest("base64"),
+        crypto.createHmac("sha256", key).update(toSign).digest("hex"),
+      );
+    }
+
+    const signatureParts = webhookSignature.split(" ").filter(Boolean);
     for (const part of signatureParts) {
-      const [version, sig] = part.split(",");
-      const actualSig = sig || version;
-      if (
-        actualSig === hmac ||
-        actualSig === `v1,${hmac}` ||
-        actualSig === base64Hmac ||
-        actualSig === `v1,${base64Hmac}`
-      ) {
-        return true;
+      const commaIdx = part.indexOf(",");
+      const actualSig = commaIdx !== -1 ? part.slice(commaIdx + 1) : part;
+      for (const expected of expectedSignatures) {
+        if (timingSafeEqualStr(actualSig, expected)) {
+          return true;
+        }
       }
     }
 
-    // Direct match check
-    return (
-      webhookSignature.includes(hmac) || webhookSignature.includes(base64Hmac)
-    );
+    return false;
   } catch (err) {
     logger.error("Error validating Polar webhook signature:", err);
     return false;
@@ -280,7 +311,7 @@ export async function handleWebhook(
       return;
     }
 
-    if (process.env.NODE_ENV === "production" && env.POLAR_WEBHOOK_SECRET) {
+    if (env.POLAR_WEBHOOK_SECRET || env.NODE_ENV === "production") {
       const isValid = verifyPolarWebhookSignature(req, rawBody);
       if (!isValid) {
         logger.error(
@@ -289,6 +320,16 @@ export async function handleWebhook(
         res.status(401).json({ error: "Invalid webhook signature." });
         return;
       }
+    }
+
+    const eventId =
+      (typeof event.id === "string" && event.id) ||
+      (req.headers["webhook-id"] as string) ||
+      "";
+    if (eventId && processedWebhookEvents.has(eventId)) {
+      logger.info(`Polar Webhook duplicate event ignored: ${eventId}`);
+      res.json({ received: true, duplicate: true, event: event.type });
+      return;
     }
 
     logger.info(`📢 Polar Webhook received: [${event.type}]`);
@@ -387,15 +428,19 @@ export async function handleWebhook(
             );
           } else {
             // Monthly Recurring Subscription
+            const updateData: Record<string, any> = {
+              planTier: targetTier,
+              subscriptionStatus: "active",
+              stripeCustomerId: customerId || merchant.stripeCustomerId,
+              stripeSubscriptionId: data.id || merchant.stripeSubscriptionId,
+            };
+            if (event.type !== "subscription.updated" || !merchant.subscriptionStart) {
+              updateData.subscriptionStart = new Date();
+            }
+
             await prisma.user.update({
               where: { id: merchant.id },
-              data: {
-                planTier: targetTier,
-                subscriptionStatus: "active",
-                subscriptionStart: new Date(),
-                stripeCustomerId: customerId || merchant.stripeCustomerId,
-                stripeSubscriptionId: data.id || merchant.stripeSubscriptionId,
-              },
+              data: updateData,
             });
 
             clearPlanTierCache(merchant.id);
@@ -447,6 +492,10 @@ export async function handleWebhook(
         break;
     }
 
+    if (eventId) {
+      addToBoundedSet(processedWebhookEvents, eventId);
+    }
+
     res.json({ received: true, event: event.type });
   } catch (error: any) {
     logger.error("Polar Webhook event processing error:", error);
@@ -461,12 +510,75 @@ export async function verifyCheckout(
   res: Response,
 ): Promise<void> {
   try {
-    const { session_id, tier, billingType } = req.query;
+    const sessionId =
+      typeof req.query.session_id === "string" ? req.query.session_id.trim() : "";
     const merchantId = req.merchant?.id!;
 
-    if (tier && ["STARTER", "PRO"].includes(tier as string)) {
-      const resolvedTier = tier as PlanTier;
-      const isOneTime = billingType === "onetime";
+    if (!sessionId) {
+      res.status(400).json({ error: "Checkout session_id is required." });
+      return;
+    }
+
+    if (!polar) {
+      res
+        .status(500)
+        .json({ error: "Polar billing system not configured on server." });
+      return;
+    }
+
+    if (verifiedCheckoutSessions.has(sessionId)) {
+      res.json({
+        success: true,
+        alreadyVerified: true,
+      });
+      return;
+    }
+
+    const checkout = await polar.checkouts.get({ id: sessionId });
+    if (!checkout) {
+      res.status(404).json({ error: "Checkout session not found." });
+      return;
+    }
+
+    if (checkout.status !== "succeeded" && checkout.status !== "confirmed") {
+      res.status(400).json({
+        error: `Checkout session is not completed (status: ${checkout.status}).`,
+      });
+      return;
+    }
+
+    const checkoutMeta = (checkout.metadata || {}) as Record<string, any>;
+    const metaMerchantId =
+      typeof checkoutMeta.merchantId === "string" ? checkoutMeta.merchantId : "";
+    const checkoutEmail = checkout.customerEmail || "";
+
+    if (
+      (metaMerchantId && metaMerchantId !== merchantId) ||
+      (!metaMerchantId &&
+        checkoutEmail &&
+        req.merchant?.email &&
+        checkoutEmail.toLowerCase() !== req.merchant.email.toLowerCase())
+    ) {
+      res
+        .status(403)
+        .json({ error: "Checkout session does not belong to this merchant." });
+      return;
+    }
+
+    const metaTier =
+      typeof checkoutMeta.tier === "string" ? checkoutMeta.tier : undefined;
+    const queryTier =
+      typeof req.query.tier === "string" ? req.query.tier : undefined;
+    const candidateTier = metaTier || queryTier;
+
+    if (candidateTier && ["STARTER", "PRO"].includes(candidateTier)) {
+      const resolvedTier = candidateTier as PlanTier;
+      const resolvedBillingType =
+        checkoutMeta.billingType === "onetime" ||
+        req.query.billingType === "onetime"
+          ? "onetime"
+          : "monthly";
+      const isOneTime = resolvedBillingType === "onetime";
       const creditsToAdd = resolvedTier === "PRO" ? 30000 : 10000;
 
       const merchant = await prisma.user.findUnique({
@@ -492,24 +604,29 @@ export async function verifyCheckout(
             data: {
               subscriptionStatus: "active",
               planTier: resolvedTier,
+              ...(merchant.subscriptionStart
+                ? {}
+                : { subscriptionStart: new Date() }),
             },
           });
           logger.info(
-            `Verified Polar Monthly checkout for merchant ${merchantId} -> Tier: ${tier}`,
+            `Verified Polar Monthly checkout for merchant ${merchantId} -> Tier: ${resolvedTier}`,
           );
         }
 
         clearPlanTierCache(merchantId);
       }
 
+      addToBoundedSet(verifiedCheckoutSessions, sessionId);
       res.json({
         success: true,
-        tier,
-        billingType: isOneTime ? "onetime" : "monthly",
+        tier: resolvedTier,
+        billingType: resolvedBillingType,
       });
       return;
     }
 
+    addToBoundedSet(verifiedCheckoutSessions, sessionId);
     res.json({ success: true });
   } catch (error: any) {
     logger.error("Error verifying Polar checkout:", error);
