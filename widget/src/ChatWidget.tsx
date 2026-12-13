@@ -741,7 +741,7 @@ export function ChatWidget({ api }: ChatWidgetProps) {
   const handleSend = async (queryText?: string) => {
     const text = (typeof queryText === "string" ? queryText : inputValue)
       .trim()
-      .slice(0, 250);
+      .slice(0, 1200);
     if (!text || isLoading) return;
 
     const userMsg: MessageItem = {
@@ -1971,16 +1971,16 @@ export function ChatWidget({ api }: ChatWidgetProps) {
             >
               <input
                 type="text"
-                placeholder="Ask about projects, services, or anything..."
+                placeholder="Ask about products, pricing, or anything..."
                 value={inputValue}
-                maxLength={250}
+                maxLength={1200}
                 onFocus={() => {
                   if (isMobile) {
                     setTimeout(() => scrollToBottom(false), 220);
                   }
                 }}
                 onInput={(e: any) =>
-                  setInputValue((e.target.value || "").slice(0, 250))
+                  setInputValue((e.target.value || "").slice(0, 1200))
                 }
                 style={{
                   flex: 1,
@@ -1992,16 +1992,16 @@ export function ChatWidget({ api }: ChatWidgetProps) {
                   outline: "none",
                 }}
               />
-              {inputValue.length >= 200 && (
+              {inputValue.length >= 1000 && (
                 <span
                   style={{
                     fontSize: "10.5px",
-                    color: inputValue.length >= 240 ? "#ef4444" : "#64748b",
+                    color: inputValue.length >= 1150 ? "#ef4444" : "#64748b",
                     fontWeight: "600",
                     paddingRight: "4px",
                   }}
                 >
-                  {inputValue.length}/250
+                  {inputValue.length}/1200
                 </span>
               )}
 

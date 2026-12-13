@@ -13,6 +13,7 @@ export interface LlmToolCall {
   id: string;
   name: string;
   arguments: Record<string, any>;
+  thoughtSignature?: string;
 }
 
 export interface LlmCompletionResult {
@@ -269,12 +270,16 @@ export class KeyRotator {
           const parts: any[] = [];
           if (msg.content) parts.push({ text: String(msg.content) });
           for (const tc of msg.tool_calls) {
-            parts.push({
+            const fcPart: any = {
               functionCall: {
                 name: tc.function?.name || tc.name,
                 args: safeParseToolArgs(tc.function?.arguments ?? tc.arguments),
               },
-            });
+            };
+            if (tc.thoughtSignature) {
+              fcPart.thoughtSignature = tc.thoughtSignature;
+            }
+            parts.push(fcPart);
           }
           contents.push({ role: "model", parts });
         } else {
@@ -302,7 +307,7 @@ export class KeyRotator {
    * Execute Google Gemini completion using multi-key pool with automatic model rotation.
    */
   public async executeGeminiCompletion(
-    model: string = "gemini-1.5-flash",
+    model: string = "gemini-3.5-flash-lite",
     messages: any[],
     maxTokens: number = 850,
     tools?: LlmToolDefinition[],
@@ -312,7 +317,7 @@ export class KeyRotator {
       throw new Error("No Gemini API keys available");
     }
 
-    const validModels = ["gemini-1.5-flash", "gemini-2.0-flash"];
+    const validModels = ["gemini-3.5-flash-lite", "gemini-3.8-flash"];
     const { systemText, contents } = this.buildGeminiPayloadMessages(messages);
 
     for (let idx = 0; idx < validModels.length; idx++) {
@@ -367,6 +372,7 @@ export class KeyRotator {
               id: `gemini_${tcIdx}_${Date.now()}`,
               name: p.functionCall.name,
               arguments: safeParseToolArgs(p.functionCall.args),
+              ...(p.thoughtSignature ? { thoughtSignature: p.thoughtSignature } : {}),
             }));
           const tokensUsed = data.usageMetadata?.totalTokenCount || 0;
           if (content || toolCalls.length > 0) {
@@ -619,7 +625,7 @@ export class KeyRotator {
    * Execute Google Gemini streaming completion.
    */
   public async executeGeminiStream(
-    model: string = "gemini-1.5-flash",
+    model: string = "gemini-3.5-flash-lite",
     messages: any[],
     onChunk: (chunk: string) => void,
     maxTokens: number = 850,
@@ -630,7 +636,7 @@ export class KeyRotator {
       throw new Error("No Gemini API keys available");
     }
 
-    const validModels = ["gemini-1.5-flash", "gemini-2.0-flash"];
+    const validModels = ["gemini-3.5-flash-lite", "gemini-3.8-flash"];
     const { systemText, contents } = this.buildGeminiPayloadMessages(messages);
 
     for (let idx = 0; idx < validModels.length; idx++) {
@@ -707,6 +713,9 @@ export class KeyRotator {
                             id: `gemini_${toolCalls.length}_${Date.now()}`,
                             name: p.functionCall.name,
                             arguments: safeParseToolArgs(p.functionCall.args),
+                            ...(p.thoughtSignature
+                              ? { thoughtSignature: p.thoughtSignature }
+                              : {}),
                           });
                         }
                       }

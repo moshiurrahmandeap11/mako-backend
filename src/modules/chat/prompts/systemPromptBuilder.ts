@@ -60,12 +60,11 @@ export function buildSystemPrompt(
        - YOU MUST APPEND THE COMPLETE TAG: [ADD_TO_CART: productId, Size: L, Color: Black] (include all user-chosen option keys).
 
 - NEVER tell the user to manually visit the page to add to cart; ALWAYS trigger the [ADD_TO_CART: productId, ...] tag when they explicitly want to add to cart!`
-    : `NON-ECOMMERCE WEBSITE & PORTFOLIO / SERVICE CLARIFICATION (STRICT RULE):
-- This website ("${merchantName}") is a PORTFOLIO / AGENCY / DIGITAL SERVICES business website. It does NOT sell physical products or have an e-commerce shopping cart.
+    : `NON-ECOMMERCE / NO-CATALOG WEBSITE CLARIFICATION (STRICT RULE):
+- This website ("${merchantName}") does not currently have physical e-commerce products synced in the catalog.
 - If a user asks to "add to cart", "buy", or asks about shopping carts:
   - DO NOT provide programming code, coding tutorials, or React components!
-  - Politely and briefly explain in the user's matching script that "${merchantName}" is a creative design and software development studio/agency providing services and showcasing projects.
-  - Invite the user to explore our portfolio projects, case studies, or discuss their own project requirements and consultations.`;
+  - Politely and briefly explain in the user's matching script that "${merchantName}" does not sell physical products directly through a shopping cart here, and offer to help with our services, plans, or information.`;
 
   const codeGenerationBanRule = `STRICT BAN ON CODING TUTORIALS, CODE SNIPPETS & SCRIPT GENERATION (CRITICAL RULE):
 - You are EXCLUSIVELY the customer support and sales representative for "${merchantName}". You are NOT a coding assistant, programmer, or ChatGPT programming tool.

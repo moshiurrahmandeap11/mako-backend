@@ -31,8 +31,8 @@ export interface LlmExecutionResult {
 type ProviderName = "openrouter" | "gemini" | "groq" | "claude";
 
 const DEFAULT_PROVIDER_ORDER: ProviderName[] = [
-  "openrouter",
   "gemini",
+  "openrouter",
   "groq",
   "claude",
 ];
@@ -436,14 +436,14 @@ async function runProviderToolLoop(
     } else if (provider === "gemini") {
       res = onToken
         ? await keyRotator.executeGeminiStream(
-            "gemini-1.5-flash",
+            "gemini-3.5-flash-lite",
             loopMessages,
             onToken,
             850,
             allowTools,
           )
         : await keyRotator.executeGeminiCompletion(
-            "gemini-1.5-flash",
+            "gemini-3.5-flash-lite",
             loopMessages,
             850,
             allowTools,
@@ -503,6 +503,7 @@ async function runProviderToolLoop(
       tool_calls: res.toolCalls.map((tc) => ({
         id: tc.id,
         type: "function",
+        ...(tc.thoughtSignature ? { thoughtSignature: tc.thoughtSignature } : {}),
         function: {
           name: tc.name,
           arguments: JSON.stringify(tc.arguments || {}),

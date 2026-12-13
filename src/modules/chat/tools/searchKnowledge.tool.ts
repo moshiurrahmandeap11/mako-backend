@@ -2,6 +2,40 @@ import { prisma } from "../../../config/db";
 import { generateEmbedding } from "../../../utils/embeddings";
 import { logger } from "../../../utils/logger";
 
+const EXCLUDED_KNOWLEDGE_URL_PATTERNS = [
+  "#site-master-index",
+  "/login",
+  "/register",
+  "/forgot-password",
+  "/reset-password",
+  "/verify-email",
+  "/dashboard",
+  "/admin",
+  "/api-keys",
+  "/billing",
+  "/conversations",
+  "/knowledge-base",
+  "/products",
+  "/profile",
+  "/widget-settings",
+];
+
+function isPublicKnowledgeUrl(url: string): boolean {
+  const lower = (url || "").toLowerCase();
+  if (!lower) return false;
+  return !EXCLUDED_KNOWLEDGE_URL_PATTERNS.some((pattern) => {
+    if (pattern.startsWith("#")) return lower.includes(pattern);
+    try {
+      const parsed = new URL(lower);
+      return (
+        parsed.pathname === pattern || parsed.pathname.startsWith(`${pattern}/`)
+      );
+    } catch {
+      return lower.includes(pattern);
+    }
+  });
+}
+
 export async function searchKnowledgeTool(
   merchantId: string,
   query: string,
@@ -118,6 +152,7 @@ export async function searchKnowledgeTool(
 
     const seenKeys = new Set<string>();
     for (const chunk of [...vectorChunks, ...keywordChunks]) {
+      if (!isPublicKnowledgeUrl(chunk.url)) continue;
       const dedupKey = chunk.id || `${chunk.url}:${(chunk.content || "").slice(0, 120)}`;
       if (!seenKeys.has(dedupKey)) {
         seenKeys.add(dedupKey);
@@ -151,6 +186,7 @@ export async function searchKnowledgeTool(
           const seenUrls = new Set<string>();
           const diverseFallback: any[] = [];
           for (const c of fallbackChunks) {
+            if (!isPublicKnowledgeUrl(c.url)) continue;
             if (!seenUrls.has(c.url)) {
               seenUrls.add(c.url);
               diverseFallback.push(c);
@@ -160,7 +196,7 @@ export async function searchKnowledgeTool(
           chunks =
             diverseFallback.length > 0
               ? diverseFallback
-              : fallbackChunks.slice(0, maxResults);
+              : fallbackChunks.filter((c) => isPublicKnowledgeUrl(c.url)).slice(0, maxResults);
         }
       } catch (err) {
         logger.error("Failed fallback knowledgeChunk query:", err);
