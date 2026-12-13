@@ -159,44 +159,56 @@ export class WidgetAPI {
       const decoder = new TextDecoder();
       let buffer = "";
 
+      const processEventBlock = (eventBlock: string) => {
+        if (!eventBlock.trim()) return;
+        const lines = eventBlock.split("\n");
+        let eventType = "message";
+        let eventData = "";
+
+        for (const line of lines) {
+          if (line.startsWith("event: ")) {
+            eventType = line.slice(7).trim();
+          } else if (line.startsWith("data: ")) {
+            eventData = line.slice(6).trim();
+          }
+        }
+
+        if (eventData) {
+          try {
+            const parsed = JSON.parse(eventData);
+            if (eventType === "thought" && parsed.thought) {
+              onThought(parsed.thought);
+            } else if (eventType === "token" && parsed.token) {
+              onToken(parsed.token);
+            } else if (eventType === "done") {
+              onDone(parsed);
+            } else if (eventType === "error") {
+              onError(new Error(parsed.error || "Streaming error"));
+            }
+          } catch (jsonErr) {
+            console.error("Failed to parse SSE event:", jsonErr, eventData);
+          }
+        }
+      };
+
       while (true) {
         const { done, value } = await reader.read();
-        if (done) break;
+        if (done) {
+          buffer += decoder.decode();
+          if (buffer.trim()) {
+            for (const eventBlock of buffer.split("\n\n")) {
+              processEventBlock(eventBlock);
+            }
+          }
+          break;
+        }
 
         buffer += decoder.decode(value, { stream: true });
         const events = buffer.split("\n\n");
         buffer = events.pop() || "";
 
         for (const eventBlock of events) {
-          if (!eventBlock.trim()) continue;
-          const lines = eventBlock.split("\n");
-          let eventType = "message";
-          let eventData = "";
-
-          for (const line of lines) {
-            if (line.startsWith("event: ")) {
-              eventType = line.slice(7).trim();
-            } else if (line.startsWith("data: ")) {
-              eventData = line.slice(6).trim();
-            }
-          }
-
-          if (eventData) {
-            try {
-              const parsed = JSON.parse(eventData);
-              if (eventType === "thought" && parsed.thought) {
-                onThought(parsed.thought);
-              } else if (eventType === "token" && parsed.token) {
-                onToken(parsed.token);
-              } else if (eventType === "done") {
-                onDone(parsed);
-              } else if (eventType === "error") {
-                onError(new Error(parsed.error || "Streaming error"));
-              }
-            } catch (jsonErr) {
-              console.error("Failed to parse SSE event:", jsonErr, eventData);
-            }
-          }
+          processEventBlock(eventBlock);
         }
       }
     } catch (err: any) {
