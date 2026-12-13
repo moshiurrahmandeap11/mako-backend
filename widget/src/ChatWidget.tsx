@@ -221,7 +221,7 @@ function renderMarkdownText(text: string) {
 
   const parts = [];
   const regex =
-    /\[([^\]]+)\]\((https?:\/\/[^\s)]+|mailto:[^\s)]+|\/[^\s)]*)\)|\*\*([^*]+)\*\*|(https?:\/\/[^\s<>)"]+)/g;
+    /`([^`]+)`|\[([^\]]+)\]\((https?:\/\/[^\s)]+|mailto:[^\s)]+|\/[^\s)]*)\)|\*\*([^*]+)\*\*|(https?:\/\/[^\s<>)"]+)/g;
   let lastIndex = 0;
   let match;
 
@@ -230,9 +230,26 @@ function renderMarkdownText(text: string) {
       parts.push(clean.substring(lastIndex, match.index));
     }
 
-    if (match[1] && match[2]) {
-      let linkTitle = match[1].replace(/^\*+|\*+$/g, "").trim();
-      const linkUrl = match[2];
+    if (match[1]) {
+      parts.push(
+        <code
+          style={{
+            backgroundColor: "#f1f5f9",
+            color: "#0f172a",
+            padding: "2px 6px",
+            borderRadius: "4px",
+            fontSize: "12px",
+            fontFamily:
+              'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace',
+            wordBreak: "break-all",
+          }}
+        >
+          {match[1]}
+        </code>,
+      );
+    } else if (match[2] && match[3]) {
+      let linkTitle = match[2].replace(/^\*+|\*+$/g, "").trim();
+      const linkUrl = match[3];
       const isEmail = linkUrl.startsWith("mailto:") || linkTitle.includes("@");
 
       // Only clean raw 24-character hexadecimal MongoDB/Prisma object IDs
@@ -283,14 +300,14 @@ function renderMarkdownText(text: string) {
           {linkTitle} <span style={{ fontSize: "11px", opacity: 0.8 }}>↗</span>
         </a>,
       );
-    } else if (match[3]) {
+    } else if (match[4]) {
       parts.push(
         <strong style={{ fontWeight: "700", color: "#0f172a" }}>
-          {match[3]}
+          {match[4]}
         </strong>,
       );
-    } else if (match[4]) {
-      const rawUrl = match[4];
+    } else if (match[5]) {
+      const rawUrl = match[5];
       let displayLabel = rawUrl;
       const isRawEmail = rawUrl.startsWith("mailto:") || rawUrl.includes("@");
       if (!isRawEmail) {

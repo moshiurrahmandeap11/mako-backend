@@ -24,25 +24,23 @@ export function sanitizeReplyText(rawReply: string): string {
     .replace(/(\n|---|\s)*(^\s*#+\s*[^\n]*)$/gim, "")
     .trim();
 
+  // Strip genuinely incomplete trailing markdown link (e.g. "[Install](https://...")
+  reply = reply.replace(/\[[^\]]*\]\([^)]*$/g, "").trim();
+
   // Strip trailing incomplete bullet item (e.g. "\n5. " or "\n5. E-Commerce" without terminal punctuation)
   reply = reply.replace(/(\n|^)\s*(\d+\.|•|-)\s*[^\n.!?।]*$/g, "").trim();
 
-  // If output was abruptly cut off mid-sentence, trim to last complete sentence
+  // Only trim mid-sentence cutoffs if not ending with punctuation, markdown link/code, or emoji
   if (
     reply &&
-    (!/[.!?\]\)\u0987\u0988\u0989\u098A\u098B\u098C\u098F\u0990\u0993\u0994।]$/.test(
-      reply,
-    ) ||
-      /\([^\)]*$/.test(reply))
+    !/[.!?\]\)\`🚀✨😊👍✅💡❤️🔥।]$/.test(reply) &&
+    /\([^\)]*$/.test(reply)
   ) {
-    const lastPunctIndex = Math.max(
-      reply.lastIndexOf("."),
-      reply.lastIndexOf("!"),
-      reply.lastIndexOf("?"),
-      reply.lastIndexOf("।"),
-    );
-    if (lastPunctIndex > 50) {
-      reply = reply.substring(0, lastPunctIndex + 1).trim();
+    // Find sentence-ending punctuation followed by whitespace or end-of-string (never a dot inside a URL)
+    const sentenceEndMatches = [...reply.matchAll(/[.!?।](?=\s|$)/g)];
+    const lastMatch = sentenceEndMatches[sentenceEndMatches.length - 1];
+    if (lastMatch && typeof lastMatch.index === "number" && lastMatch.index > 50) {
+      reply = reply.substring(0, lastMatch.index + 1).trim();
     }
   }
 
