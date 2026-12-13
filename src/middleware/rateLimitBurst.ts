@@ -1,5 +1,6 @@
 import { Response, NextFunction } from 'express';
 import { WidgetAuthRequest } from './authenticateWidget';
+import { getRedisClient } from '../config/redis';
 import { logger } from '../utils/logger';
 
 // In-memory sliding window store for short-term request bursts
@@ -23,17 +24,36 @@ setInterval(() => {
   }
 }, 5 * 60 * 1000);
 
-export function rateLimitBurst(
+export async function rateLimitBurst(
   req: WidgetAuthRequest,
   res: Response,
   next: NextFunction
-): void {
+): Promise<void> {
   try {
     const clientKey =
       req.ip ||
       req.socket.remoteAddress ||
       (typeof req.body?.sessionId === 'string' ? req.body.sessionId : '') ||
       'unknown_client';
+
+    const redis = getRedisClient();
+    if (redis) {
+      const redisKey = `rl:burst:${clientKey}`;
+      const count = await redis.incr(redisKey);
+      if (count === 1) {
+        await redis.pexpire(redisKey, WINDOW_MS);
+      }
+      if (count > MAX_REQUESTS_PER_WINDOW) {
+        logger.warn(`[RateLimitBurst] Client ${clientKey} exceeded Redis burst limit (20 req/min).`);
+        res.status(429).json({
+          error: 'Too many requests in a short period. Please slow down and try again in a minute.',
+          retryAfterSeconds: 60,
+        });
+        return;
+      }
+      next();
+      return;
+    }
 
     const now = Date.now();
     const timestamps = requestTimestamps.get(clientKey) || [];
