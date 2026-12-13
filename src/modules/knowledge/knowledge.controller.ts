@@ -8,6 +8,32 @@ import {
 } from "../../services/scraper.service";
 import { logger } from "../../utils/logger";
 
+function normalizeHostname(raw: string): string {
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/^https?:\/\//, "")
+    .split("/")[0]
+    .split(":")[0]
+    .replace(/^www\./, "");
+}
+
+function isDomainAllowedForMerchant(
+  targetHostname: string,
+  allowedDomains: string[],
+): boolean {
+  const cleanTarget = normalizeHostname(targetHostname);
+  if (!cleanTarget) return false;
+
+  return allowedDomains.some((rawAllowed) => {
+    const cleanAllowed = normalizeHostname(rawAllowed);
+    if (!cleanAllowed) return false;
+    return (
+      cleanTarget === cleanAllowed || cleanTarget.endsWith(`.${cleanAllowed}`)
+    );
+  });
+}
+
 /**
  * List all knowledge chunks and indexed sources for merchant
  */
@@ -88,10 +114,29 @@ export async function scrapeUrl(req: DashboardAuthRequest, res: Response) {
       return res.status(400).json({ error: "A valid URL is required" });
     }
 
+    let parsedUrl: URL;
+    try {
+      parsedUrl = new URL(url.startsWith("http") ? url : `https://${url}`);
+    } catch {
+      return res.status(400).json({ error: "Invalid URL format" });
+    }
+
+    if (req.merchant?.role !== "ADMIN") {
+      const user = await prisma.user.findUnique({
+        where: { id: merchantId },
+        select: { allowedDomains: true },
+      });
+      if (!isDomainAllowedForMerchant(parsedUrl.hostname, user?.allowedDomains || [])) {
+        return res.status(403).json({
+          error: "Target URL domain is not in your allowed domains",
+        });
+      }
+    }
+
     logger.info(
-      `Merchant ${merchantId} requested manual scrape of URL: ${url}`,
+      `Merchant ${merchantId} requested manual scrape of URL: ${parsedUrl.href}`,
     );
-    const result = await scrapeSingleUrl(url, merchantId);
+    const result = await scrapeSingleUrl(parsedUrl.href, merchantId);
 
     return res.json({
       message: "Successfully scraped and indexed URL",
@@ -101,9 +146,7 @@ export async function scrapeUrl(req: DashboardAuthRequest, res: Response) {
     });
   } catch (error: any) {
     logger.error("Error scraping custom URL:", error);
-    return res
-      .status(500)
-      .json({ error: error.message || "Failed to scrape URL" });
+    return res.status(500).json({ error: "Failed to scrape URL" });
   }
 }
 
@@ -284,7 +327,37 @@ export async function rescrapeAll(req: DashboardAuthRequest, res: Response) {
       );
     });
 
-    const domainsToCrawl = req.body?.domain ? [req.body.domain] : publicDomains;
+    let domainsToCrawl = publicDomains;
+    if (req.body?.domain !== undefined) {
+      if (typeof req.body.domain !== "string" || !req.body.domain.trim()) {
+        return res.status(400).json({ error: "Invalid domain provided" });
+      }
+      const requestedDomain = req.body.domain.trim();
+      let parsedDomainUrl: URL;
+      try {
+        parsedDomainUrl = new URL(
+          requestedDomain.startsWith("http")
+            ? requestedDomain
+            : `https://${requestedDomain}`,
+        );
+      } catch {
+        return res.status(400).json({ error: "Invalid domain format" });
+      }
+
+      if (
+        req.merchant?.role !== "ADMIN" &&
+        !isDomainAllowedForMerchant(
+          parsedDomainUrl.hostname,
+          user?.allowedDomains || [],
+        )
+      ) {
+        return res.status(403).json({
+          error: "Target domain is not in your allowed domains",
+        });
+      }
+
+      domainsToCrawl = [requestedDomain];
+    }
 
     if (domainsToCrawl.length === 0) {
       return res.status(400).json({
@@ -307,9 +380,7 @@ export async function rescrapeAll(req: DashboardAuthRequest, res: Response) {
     });
   } catch (error: any) {
     logger.error("Error initiating full rescrape:", error);
-    return res
-      .status(500)
-      .json({ error: error.message || "Failed to initiate full rescrape" });
+    return res.status(500).json({ error: "Failed to initiate full rescrape" });
   }
 }
 
@@ -349,8 +420,24 @@ export async function uploadDoc(req: DashboardAuthRequest, res: Response) {
 
     const { filename, fileData, fileType, textContent, targetDomain } =
       req.body;
-    if (!filename) {
+    if (!filename || typeof filename !== "string") {
       return res.status(400).json({ error: "Filename is required" });
+    }
+
+    const MAX_BASE64_LENGTH = 10 * 1024 * 1024; // ~7.5MB decoded
+    if (fileData !== undefined) {
+      if (typeof fileData !== "string") {
+        return res.status(400).json({ error: "Invalid fileData format" });
+      }
+      if (fileData.length > MAX_BASE64_LENGTH) {
+        return res.status(413).json({
+          error: "Document exceeds maximum allowed size (10MB base64 limit)",
+        });
+      }
+    }
+
+    if (textContent !== undefined && typeof textContent !== "string") {
+      return res.status(400).json({ error: "Invalid textContent format" });
     }
 
     let extractedText = textContent || "";
@@ -367,9 +454,7 @@ export async function uploadDoc(req: DashboardAuthRequest, res: Response) {
         extractedText = parsed.text || "";
       } catch (err: any) {
         logger.error("PDF parsing error:", err);
-        return res
-          .status(400)
-          .json({ error: `Failed to parse PDF document: ${err.message}` });
+        return res.status(400).json({ error: "Failed to parse PDF document" });
       }
     } else if (fileData && !extractedText) {
       // Plain text or base64 text fallback
@@ -452,8 +537,6 @@ export async function uploadDoc(req: DashboardAuthRequest, res: Response) {
     });
   } catch (error: any) {
     logger.error("Error uploading document:", error);
-    return res
-      .status(500)
-      .json({ error: error.message || "Failed to process document" });
+    return res.status(500).json({ error: "Failed to process document" });
   }
 }
