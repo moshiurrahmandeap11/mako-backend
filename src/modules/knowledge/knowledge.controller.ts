@@ -407,8 +407,10 @@ export async function getScrapeStatusHandler(
       return res.status(401).json({ error: "Unauthorized" });
     }
 
-    const { getScrapeStatus } = await import("../../services/scraper.service");
-    const status = getScrapeStatus(merchantId);
+    const { getScrapeStatusAsync } = await import(
+      "../../services/scraper.service"
+    );
+    const status = await getScrapeStatusAsync(merchantId);
     return res.json({ status });
   } catch (error: any) {
     logger.error("Error fetching scrape status:", error);
@@ -450,14 +452,10 @@ export async function uploadDoc(req: DashboardAuthRequest, res: Response) {
       return res.status(400).json({ error: "Invalid textContent format" });
     }
 
-    if (
-      fileType === "docx" ||
-      fileType === "doc" ||
-      /\.(docx|doc)$/i.test(filename)
-    ) {
+    if (fileType === "doc" || /\.doc$/i.test(filename)) {
       return res.status(400).json({
         error:
-          "DOCX/DOC files are not supported yet. Please upload a .pdf, .txt, or .md file.",
+          "Legacy binary .doc files are not supported. Please save as .docx or .pdf and upload again.",
       });
     }
 
@@ -481,6 +479,20 @@ export async function uploadDoc(req: DashboardAuthRequest, res: Response) {
       } catch (err: any) {
         logger.error("PDF parsing error:", err);
         return res.status(400).json({ error: "Failed to parse PDF document" });
+      }
+    } else if (
+      fileData &&
+      (fileType === "docx" || filename.toLowerCase().endsWith(".docx"))
+    ) {
+      try {
+        const mammoth = require("mammoth");
+        const base64Clean = fileData.replace(/^data:[^;]+;base64,/, "").trim();
+        const buffer = Buffer.from(base64Clean, "base64");
+        const parsed = await mammoth.extractRawText({ buffer });
+        extractedText = parsed?.value || "";
+      } catch (err: any) {
+        logger.error("DOCX parsing error:", err);
+        return res.status(400).json({ error: "Failed to parse DOCX document" });
       }
     } else if (fileData && !extractedText) {
       // Plain text or base64 text fallback
