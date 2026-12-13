@@ -57,8 +57,12 @@ export async function authenticateDashboard(
         where: { id: userId },
         select: { planTier: true, role: true, email: true },
       });
-      planTier = dbUser?.planTier || "FREE";
-      role = dbUser?.role || "MERCHANT";
+      if (!dbUser) {
+        res.status(401).json({ error: "Unauthorized. User account not found." });
+        return;
+      }
+      planTier = dbUser.planTier || "FREE";
+      role = dbUser.role || "MERCHANT";
 
       // Cleanup to prevent memory leaks over time
       if (userMetaCache.size > 1000) userMetaCache.clear();
