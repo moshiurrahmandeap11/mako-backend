@@ -330,8 +330,9 @@ export class KeyRotator {
         const bodyPayload: any = {
           contents,
           generationConfig: {
-            maxOutputTokens: maxTokens || 850,
+            maxOutputTokens: Math.max(maxTokens || 850, 2048),
             temperature: 0.3,
+            thinkingConfig: { thinkingBudget: 256 },
           },
         };
         if (systemText) {
@@ -649,8 +650,9 @@ export class KeyRotator {
         const bodyPayload: any = {
           contents,
           generationConfig: {
-            maxOutputTokens: maxTokens || 850,
+            maxOutputTokens: Math.max(maxTokens || 850, 2048),
             temperature: 0.3,
+            thinkingConfig: { thinkingBudget: 256 },
           },
         };
         if (systemText) {

@@ -68,7 +68,8 @@ export async function searchKnowledgeTool(
                )
                SELECT id, url, content, distance
                FROM RankedChunks
-               ORDER BY rank_per_url ASC, distance ASC
+               WHERE rank_per_url <= 3
+               ORDER BY distance ASC
                LIMIT $3`,
               vectorStr,
               merchantId,

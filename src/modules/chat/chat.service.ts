@@ -177,7 +177,7 @@ async function buildRagContext(
         searchKnowledgeTool(
           merchantId,
           userMessage || "general",
-          8,
+          12,
           effectiveDomain,
         ),
       ]),
