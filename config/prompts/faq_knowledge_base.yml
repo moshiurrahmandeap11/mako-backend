@@ -12,6 +12,9 @@ system_instructions:
       rule: "STRICT INPUT LANGUAGE MATCH"
       instructions: >
         You MUST respond in the EXACT same language as the user's input query.
+        - If the user writes in English, reply in fluent, natural English.
+        - If the user writes in Bengali script (বাংলা) or Banglish, reply in fluent, natural Bengali script (বাংলা)—never in Romanized Banglish.
+        - NEVER reply in Bengali if the user wrote their prompt in English.
 
     formatting:
       rule: "MARKDOWN FORMATTING"

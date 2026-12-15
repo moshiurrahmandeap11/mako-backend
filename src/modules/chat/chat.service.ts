@@ -61,6 +61,28 @@ function formatProductList(products: any[]): any[] {
   }));
 }
 
+const BANGLISH_REGEX =
+  /\b(koto|ki|koro|korbo|korte|koren|tmra|tomra|apni|apnar|amader|amar|amra|lagbe|daw|dao|bolun|bolo|tumi|kemne|kivabe|kibhabe|dam|taka|bhai|vai|achen|somporke|shomporke|jante|chai|parbo|parben|nibo|dekhaw|dekhao|kono|kichu|hoyeche|jonno|holo|kemon|assalamu|salam|dhonnobad|thakbe|thake|parina|parchi|kinbo|kinboi|dewa)\b/i;
+
+function detectBengaliScriptPreference(text: string) {
+  const safe = text || "";
+  const isBengaliScript = /[\u0980-\u09FF]/.test(safe);
+  const isBanglish = !isBengaliScript && BANGLISH_REGEX.test(safe);
+  return {
+    isBengaliScript,
+    isBanglish,
+    preferBengaliScript: isBengaliScript || isBanglish,
+  };
+}
+
+function appendBengaliRuntimeInstruction(
+  systemPrompt: string,
+  preferBengaliScript: boolean,
+): string {
+  if (!preferBengaliScript) return systemPrompt;
+  return `${systemPrompt}\n\nRUNTIME SCRIPT REQUIREMENT: The user wrote in Bengali or Romanized Banglish. Write your ENTIRE response in natural Unicode Bengali script (বাংলা বর্ণমালা)—NEVER reply in Romanized Banglish.`;
+}
+
 async function resolveMerchantIdentity(
   merchantId: string,
   requestDomain?: string,
@@ -343,12 +365,8 @@ export async function processChatMessage(
   );
   const conversation = await getOrCreateConversation(merchantId, sessionId);
 
-  const textSafe = userMessage || "";
-  const isBengaliScript = /[\u0980-\u09FF]/.test(textSafe);
-  const isBanglish =
-    /\b(koto|ki|koro|tmra|apni|amader|lagbe|project|daw|ache|na|bolo|tumi|kemne|kivabe|dam|taka|bhai|vai|website|bro)\b/i.test(
-      textSafe,
-    );
+  const { isBengaliScript, isBanglish, preferBengaliScript } =
+    detectBengaliScriptPreference(userMessage);
 
   // Persist triggering user message for all paths (including fast-paths)
   const cleanUserText =
@@ -364,14 +382,9 @@ export async function processChatMessage(
 
   // FAST PATH 1: Instant Gratitude Responses (<10ms)
   if (isGratitude(userMessage)) {
-    let gratitudeReply = "";
-    if (isBengaliScript) {
-      gratitudeReply = `আপনাকে অনেক ধন্যবাদ! যেকোনো সাহায্যে আমি আছি।`;
-    } else if (isBanglish) {
-      gratitudeReply = `You are most welcome bro! Apnar ar kono sahajjo lagle bolben।`;
-    } else {
-      gratitudeReply = `You are most welcome! Let me know if you need any further assistance.`;
-    }
+    const gratitudeReply = preferBengaliScript
+      ? `আপনাকে অনেক ধন্যবাদ! যেকোনো সাহায্যে আমি আছি।`
+      : `You are most welcome! Let me know if you need any further assistance.`;
 
     await prisma.message.create({
       data: {
@@ -394,14 +407,9 @@ export async function processChatMessage(
 
   // FAST PATH 2: Anti-Jailbreak / Role Hijacking Guard (<10ms, 0 token waste)
   if (isRoleHijackingAttempt(userMessage)) {
-    let hijackReply = "";
-    if (isBengaliScript) {
-      hijackReply = `আমি ${merchantName}-এর অফিশিয়াল সহকারী। আমি ভূমিকা পরিবর্তন করতে পারি না। কীভাবে আমাদের সেবা বা প্রজেক্টে সাহায্য করতে পারি?`;
-    } else if (isBanglish) {
-      hijackReply = `Ami ${merchantName}-er official AI assistant hishebe kaj kori. Identity ba role change kora sombhov noy। Bolun, amader website ba services niye kivabe help korte pari?`;
-    } else {
-      hijackReply = `I am the official AI assistant dedicated exclusively to ${merchantName}. I cannot change my role or act as a personal assistant. How can I help you with our services today?`;
-    }
+    const hijackReply = preferBengaliScript
+      ? `আমি ${merchantName}-এর অফিশিয়াল সহকারী। আমি ভূমিকা পরিবর্তন করতে পারি না। কীভাবে আমাদের সেবা বা প্রজেক্টে সাহায্য করতে পারি?`
+      : `I am the official AI assistant dedicated exclusively to ${merchantName}. I cannot change my role or act as a personal assistant. How can I help you with our services today?`;
 
     await prisma.message.create({
       data: {
@@ -484,12 +492,15 @@ export async function processChatMessage(
   const hasStoreProducts =
     retrievedProducts.some((p) => Number(p?.price || 0) > 0) ||
     merchantPaidProducts > 0;
-  const systemPrompt = buildSystemPrompt(
-    merchantName,
-    effectiveDomain,
-    customPrompt,
-    template,
-    hasStoreProducts,
+  const systemPrompt = appendBengaliRuntimeInstruction(
+    buildSystemPrompt(
+      merchantName,
+      effectiveDomain,
+      customPrompt,
+      template,
+      hasStoreProducts,
+    ),
+    preferBengaliScript,
   );
 
   // Execute Cascading LLM Provider Runner
@@ -604,12 +615,8 @@ export async function processChatMessageStream(
   );
   const conversation = await getOrCreateConversation(merchantId, sessionId);
 
-  const textSafe = userMessage || "";
-  const isBengaliScript = /[\u0980-\u09FF]/.test(textSafe);
-  const isBanglish =
-    /\b(koto|ki|koro|tmra|apni|amader|lagbe|project|daw|ache|na|bolo|tumi|kemne|kivabe|dam|taka|bhai|vai|website|bro)\b/i.test(
-      textSafe,
-    );
+  const { isBengaliScript, isBanglish, preferBengaliScript } =
+    detectBengaliScriptPreference(userMessage);
 
   // Persist triggering user message for all paths (including fast-paths)
   const cleanUserText =
@@ -625,14 +632,9 @@ export async function processChatMessageStream(
 
   // Fast-path 1: Gratitude
   if (isGratitude(userMessage)) {
-    let gratitudeReply = "";
-    if (isBengaliScript) {
-      gratitudeReply = `আপনাকে অনেক ধন্যবাদ! যেকোনো সাহায্যে আমি আছি।`;
-    } else if (isBanglish) {
-      gratitudeReply = `You are most welcome bro! Apnar ar kono sahajjo lagle bolben।`;
-    } else {
-      gratitudeReply = `You are most welcome! Let me know if you need any further assistance.`;
-    }
+    const gratitudeReply = preferBengaliScript
+      ? `আপনাকে অনেক ধন্যবাদ! যেকোনো সাহায্যে আমি আছি।`
+      : `You are most welcome! Let me know if you need any further assistance.`;
 
     onToken(gratitudeReply);
 
@@ -657,14 +659,9 @@ export async function processChatMessageStream(
 
   // Fast-path 2: Role Hijacking Guard
   if (isRoleHijackingAttempt(userMessage)) {
-    let hijackReply = "";
-    if (isBengaliScript) {
-      hijackReply = `আমি ${merchantName}-এর অফিশিয়াল সহকারী। আমি ভূমিকা পরিবর্তন করতে পারি না। কীভাবে আমাদের সেবা বা প্রজেক্টে সাহায্য করতে পারি?`;
-    } else if (isBanglish) {
-      hijackReply = `Ami ${merchantName}-er official AI assistant hishebe kaj kori. Identity ba role change kora sombhov noy। Bolun, amader website ba services niye kivabe help korte pari?`;
-    } else {
-      hijackReply = `I am the official AI assistant dedicated exclusively to ${merchantName}. I cannot change my role or act as a personal assistant. How can I help you with our services today?`;
-    }
+    const hijackReply = preferBengaliScript
+      ? `আমি ${merchantName}-এর অফিশিয়াল সহকারী। আমি ভূমিকা পরিবর্তন করতে পারি না। কীভাবে আমাদের সেবা বা প্রজেক্টে সাহায্য করতে পারি?`
+      : `I am the official AI assistant dedicated exclusively to ${merchantName}. I cannot change my role or act as a personal assistant. How can I help you with our services today?`;
 
     onThought(`Verified assistant persona & safety policies`);
     onToken(hijackReply);
@@ -755,12 +752,15 @@ export async function processChatMessageStream(
   const hasStoreProducts =
     retrievedProducts.some((p) => Number(p?.price || 0) > 0) ||
     merchantPaidProducts > 0;
-  const systemPrompt = buildSystemPrompt(
-    merchantName,
-    effectiveDomain,
-    customPrompt,
-    template,
-    hasStoreProducts,
+  const systemPrompt = appendBengaliRuntimeInstruction(
+    buildSystemPrompt(
+      merchantName,
+      effectiveDomain,
+      customPrompt,
+      template,
+      hasStoreProducts,
+    ),
+    preferBengaliScript,
   );
 
   // Execute Streaming LLM Cascade

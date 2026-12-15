@@ -149,10 +149,8 @@ export async function parseCartActionFromReply(
               finalReply,
             );
           if (saysAdded || !finalReply || finalReply.length < 10) {
-            if (isBengaliScript) {
+            if (isBengaliScript || isBanglish) {
               finalReply = `[${prodTitle}](${prodUrl})-এর জন্য আপনার কোন ${optNames} পছন্দ?`;
-            } else if (isBanglish) {
-              finalReply = `[${prodTitle}](${prodUrl}) er jonno apnar kon ${optNames} lagbe?`;
             } else {
               finalReply = `Which ${optNames} would you prefer for [${prodTitle}](${prodUrl})?`;
             }
@@ -165,10 +163,8 @@ export async function parseCartActionFromReply(
                   .map(([k, v]) => `${k}: ${v}`)
                   .join(", ")})`
               : "";
-          if (isBengaliScript) {
+          if (isBengaliScript || isBanglish) {
             finalReply = `[${prodTitle}](${prodUrl})${optNote} কার্টে যোগ করা হয়েছে! 🛍️`;
-          } else if (isBanglish) {
-            finalReply = `[${prodTitle}](${prodUrl})${optNote} cart e add kora hoyeche! 🛍️`;
           } else {
             finalReply = `Added [${prodTitle}](${prodUrl})${optNote} to your cart! 🛍️`;
           }

@@ -32,7 +32,7 @@ export async function getCachedResponse(
   const redis = getRedisClient();
   if (redis) {
     try {
-      const raw = await redis.get(`chat:v2:cache:${cacheKey}`);
+      const raw = await redis.get(`chat:v3:cache:${cacheKey}`);
       if (raw) {
         return JSON.parse(raw) as CachedResponse;
       }
@@ -106,8 +106,8 @@ export function setCachedResponse(
 
   const redis = getRedisClient();
   if (redis) {
-    const fullKey = `chat:v2:cache:${cacheKey}`;
-    const merchantSetKey = `chat:v2:cache:keys:${merchantId}`;
+    const fullKey = `chat:v3:cache:${cacheKey}`;
+    const merchantSetKey = `chat:v3:cache:keys:${merchantId}`;
     redis
       .multi()
       .set(fullKey, JSON.stringify(entry), "EX", CACHE_TTL_SECONDS)
@@ -129,7 +129,7 @@ export function invalidateMerchantCache(merchantId: string): void {
 
   const redis = getRedisClient();
   if (redis) {
-    const merchantSetKey = `chat:v2:cache:keys:${merchantId}`;
+    const merchantSetKey = `chat:v3:cache:keys:${merchantId}`;
     redis
       .smembers(merchantSetKey)
       .then((keys) => {
