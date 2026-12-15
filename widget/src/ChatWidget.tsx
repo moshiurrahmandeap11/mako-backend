@@ -872,12 +872,6 @@ export function ChatWidget({ api }: ChatWidgetProps) {
       startBufferDrain();
     };
 
-    const onSources = (sources: ChatSource[]) => {
-      setMessages((prev) =>
-        prev.map((m) => (m.id === botMsgId ? { ...m, sources } : m)),
-      );
-    };
-
     const onDone = (res: any) => {
       if (streamTimer) {
         clearInterval(streamTimer);
@@ -895,11 +889,9 @@ export function ChatWidget({ api }: ChatWidgetProps) {
             ? {
                 ...m,
                 text: res.reply || m.text,
-                products: res.products,
-                sources:
-                  res.sources && res.sources.length > 0
-                    ? res.sources
-                    : m.sources,
+                products: (res.products || []).filter(
+                  (p: ProductCard) => Number(p?.price || 0) > 0,
+                ),
                 thoughts:
                   res.thoughts && res.thoughts.length > 0
                     ? res.thoughts
@@ -1044,7 +1036,6 @@ export function ChatWidget({ api }: ChatWidgetProps) {
       undefined,
       undefined,
       undefined,
-      onSources,
     );
   };
 
@@ -1620,8 +1611,9 @@ export function ChatWidget({ api }: ChatWidgetProps) {
                     </div>
                   )}
 
-                  {/* Product Cards */}
-                  {msg.products && msg.products.length > 0 && (
+                  {/* Product Cards (Only for priced e-commerce products) */}
+                  {msg.products &&
+                    msg.products.some((p) => Number(p?.price || 0) > 0) && (
                     <div
                       style={{
                         display: "flex",
@@ -1631,7 +1623,9 @@ export function ChatWidget({ api }: ChatWidgetProps) {
                         padding: "6px 2px 4px",
                       }}
                     >
-                      {msg.products.map((prod, pIdx) => {
+                      {msg.products
+                        .filter((p) => Number(p?.price || 0) > 0)
+                        .map((prod, pIdx) => {
                         const safeHref =
                           prod.productUrl &&
                           (prod.productUrl.startsWith("http://") ||
@@ -1818,116 +1812,6 @@ export function ChatWidget({ api }: ChatWidgetProps) {
                       })}
                     </div>
                   )}
-
-                  {/* Source Citation Pills (Claude / ChatGPT / Gemini style) */}
-                  {msg.sender === "bot" &&
-                    msg.sources &&
-                    msg.sources.length > 0 && (
-                      <div
-                        style={{
-                          display: "flex",
-                          flexWrap: "wrap",
-                          alignItems: "center",
-                          gap: "6px",
-                          marginTop: "8px",
-                          marginBottom: "2px",
-                          maxWidth: "92%",
-                          flexShrink: 0,
-                        }}
-                      >
-                        <span
-                          style={{
-                            fontSize: "10.5px",
-                            fontWeight: "600",
-                            color: "#94a3b8",
-                            textTransform: "uppercase",
-                            letterSpacing: "0.04em",
-                            marginRight: "2px",
-                            lineHeight: "1.4",
-                          }}
-                        >
-                          Sources
-                        </span>
-                        {msg.sources.map((src, sIdx) => {
-                          let safeUrl = "";
-                          let displayLabel = src.title || "";
-                          try {
-                            const parsed = new URL(src.url);
-                            if (
-                              parsed.protocol === "http:" ||
-                              parsed.protocol === "https:"
-                            ) {
-                              safeUrl = parsed.href;
-                              if (
-                                !displayLabel ||
-                                displayLabel === src.url ||
-                                /^https?:\/\//i.test(displayLabel)
-                              ) {
-                                const host = parsed.hostname.replace(/^www\./, "");
-                                const pathPart =
-                                  parsed.pathname && parsed.pathname !== "/"
-                                    ? parsed.pathname.replace(/\/$/, "")
-                                    : "";
-                                displayLabel = `${host}${pathPart}`;
-                              }
-                            }
-                          } catch {}
-                          if (!safeUrl) return null;
-                          return (
-                            <a
-                              key={`${safeUrl}_${sIdx}`}
-                              href={safeUrl}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              title={safeUrl}
-                              style={{
-                                display: "inline-flex",
-                                alignItems: "center",
-                                gap: "5px",
-                                padding: "4px 9px",
-                                borderRadius: "9999px",
-                                backgroundColor: "#f1f5f9",
-                                border: "1px solid #e2e8f0",
-                                color: "#334155",
-                                fontSize: "11px",
-                                fontWeight: "500",
-                                lineHeight: "1.35",
-                                minHeight: "24px",
-                                boxSizing: "border-box",
-                                textDecoration: "none",
-                                maxWidth: "210px",
-                                flexShrink: 0,
-                              }}
-                            >
-                              <svg
-                                width="11"
-                                height="11"
-                                viewBox="0 0 24 24"
-                                fill="none"
-                                stroke="#64748b"
-                                strokeWidth="2"
-                                strokeLinecap="round"
-                                strokeLinejoin="round"
-                                style={{ flexShrink: 0 }}
-                              >
-                                <circle cx="12" cy="12" r="10" />
-                                <line x1="2" y1="12" x2="22" y2="12" />
-                                <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z" />
-                              </svg>
-                              <span
-                                style={{
-                                  overflow: "hidden",
-                                  textOverflow: "ellipsis",
-                                  whiteSpace: "nowrap",
-                                }}
-                              >
-                                {displayLabel}
-                              </span>
-                            </a>
-                          );
-                        })}
-                      </div>
-                    )}
 
                   {/* Timestamp under Bot Bubble */}
                   {msg.sender === "bot" && (

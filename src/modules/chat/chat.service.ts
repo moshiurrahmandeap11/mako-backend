@@ -162,6 +162,10 @@ async function buildRagContext(
   const ragSources: ChatSource[] = [];
 
   try {
+    if (isSimpleGreeting(userMessage)) {
+      return { retrievedProducts: [], ragContext: "", ragSources: [] };
+    }
+
     const ragTimeout = new Promise<[any[], any[]]>((resolve) =>
       setTimeout(() => resolve([[], []]), 2800),
     );
@@ -186,18 +190,19 @@ async function buildRagContext(
 
     retrievedProducts = retrievedProductsRes;
 
-    if (retrievedProducts.length === 0) {
-      retrievedProducts = await prisma.product.findMany({
-        where: { merchantId },
-        take: 8,
-      });
-    }
+    const catalogForPrompt =
+      retrievedProducts.length > 0
+        ? retrievedProducts
+        : await prisma.product.findMany({
+            where: { merchantId, price: { gt: 0 } },
+            take: 8,
+          });
 
-    if (retrievedProducts.length > 0) {
+    if (catalogForPrompt.length > 0) {
       addThought(
-        `Found matching products in store catalog (${retrievedProducts.length} items)`,
+        `Found matching products in store catalog (${catalogForPrompt.length} items)`,
       );
-      const catalogLines = retrievedProducts
+      const catalogLines = catalogForPrompt
         .map((p) => {
           const optStr =
             p.options && Array.isArray(p.options) && p.options.length > 0
@@ -522,8 +527,13 @@ export async function processChatMessage(
     recommendedProducts.push(parsedCart.product);
   }
 
-  if (recommendedProducts.length === 0 && retrievedProducts.length > 0) {
-    recommendedProducts = retrievedProducts;
+  if (recommendedProducts.length === 0 && retrievedProducts.length > 0 && !isSimpleGreeting(userMessage)) {
+    const replyLower = (finalReply || "").toLowerCase();
+    recommendedProducts = retrievedProducts.filter((p) => {
+      if (Number(p?.price || 0) <= 0) return false;
+      const titleLower = String(p?.title || "").trim().toLowerCase();
+      return titleLower.length > 2 && replyLower.includes(titleLower);
+    });
   }
 
   let estimatedTokens = llmResult.estimatedTokens;
@@ -555,10 +565,7 @@ export async function processChatMessage(
     recommendedProducts,
   );
 
-  const sources = deduplicateSources([
-    ...ragResult.ragSources,
-    ...(llmResult.sources || []),
-  ]);
+  const sources: ChatSource[] = [];
 
   thoughts.push("✨ Formulated optimal response.");
 
@@ -792,8 +799,13 @@ export async function processChatMessageStream(
     recommendedProducts.push(parsedCart.product);
   }
 
-  if (recommendedProducts.length === 0 && retrievedProducts.length > 0) {
-    recommendedProducts = retrievedProducts;
+  if (recommendedProducts.length === 0 && retrievedProducts.length > 0 && !isSimpleGreeting(userMessage)) {
+    const replyLower = (finalReply || "").toLowerCase();
+    recommendedProducts = retrievedProducts.filter((p) => {
+      if (Number(p?.price || 0) <= 0) return false;
+      const titleLower = String(p?.title || "").trim().toLowerCase();
+      return titleLower.length > 2 && replyLower.includes(titleLower);
+    });
   }
 
   let estimatedTokens = llmResult.estimatedTokens;
@@ -825,14 +837,7 @@ export async function processChatMessageStream(
     recommendedProducts,
   );
 
-  const sources = deduplicateSources([
-    ...ragResult.ragSources,
-    ...(llmResult.sources || []),
-  ]);
-
-  if (sources.length > 0 && onSources) {
-    onSources(sources);
-  }
+  const sources: ChatSource[] = [];
 
   return {
     sessionId,

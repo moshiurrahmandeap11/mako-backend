@@ -59,6 +59,8 @@ export async function searchProductsTool(
                   (embedding <=> $1::vector) as distance
            FROM "Product"
            WHERE "merchantId" = $2 AND "inStock" = true
+             AND embedding IS NOT NULL
+             AND (embedding <=> $1::vector) <= 0.45
              AND ($4 = '' OR "productUrl" ILIKE $4)
            ORDER BY distance ASC
            LIMIT $3`,
