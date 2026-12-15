@@ -91,6 +91,9 @@ function buildGreetingFastPathReply(
   if (/\b(assalamu\s*alaikum|salam)\b/i.test(lower)) {
     return "ওয়ালাইকুমুস সালাম! কীভাবে সাহায্য করতে পারি? 👋";
   }
+  if (/\b(kemon|kemne|ki khobor)\b/i.test(lower) || /কেমন|কি খবর/.test(lower)) {
+    return "ভালো আছি, ধন্যবাদ! আপনি কেমন আছেন? কীভাবে সাহায্য করতে পারি? 😊";
+  }
   if (preferBengaliScript) {
     return "হ্যালো! কীভাবে সাহায্য করতে পারি? 👋";
   }
