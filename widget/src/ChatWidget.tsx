@@ -190,44 +190,17 @@ function parseSafeOptions(
     .filter((opt) => opt.values.length > 0);
 }
 
-function renderMarkdownText(text: string) {
-  if (!text) return null;
-
-  let clean = text
-    .replace(/!\[[^\]]*\]\(data:image\/[^)]+\)/g, "")
-    .replace(/data:image\/[^;]+;base64,[A-Za-z0-9+/=]+/g, "")
-    .replace(/```[a-zA-Z0-9_-]*\n?([\s\S]*?)```/g, "$1")
-    .replace(
-      /\*\*\s*\[([^\]]+)\]\s*\((https?:\/\/[^\s)]+|mailto:[^\s)]+|tel:[^\s)]+|\/[^\s)]*)\)\s*\*\*/g,
-      "[$1]($2)",
-    )
-    .replace(
-      /\[\*\*([^*]+)\*\*\]\s*\((https?:\/\/[^\s)]+|mailto:[^\s)]+|tel:[^\s)]+|\/[^\s)]*)\)/g,
-      "[$1]($2)",
-    )
-    .replace(
-      /\[([^\]]+)\]\s*\((https?:\/\/[^\s)]+|mailto:[^\s)]+|tel:[^\s)]+|\/[^\s)]*)\)/g,
-      "[$1]($2)",
-    )
-    .replace(/^#+\s*/gm, "")
-    .replace(/#+\s*/g, "")
-    .replace(/^[\t ]*\*[\t ]+/gm, "• ")
-    .replace(/\n[\t ]*\*[\t ]+/g, "\n• ")
-    .replace(/(\d+)\.\s+/g, "\n$1. ")
-    .replace(/\n{3,}/g, "\n\n")
-    .trim();
-
-  if (!clean) return null;
-
-  const parts = [];
-  const regex =
-    /`([^`]+)`|\[([^\]]+)\]\((https?:\/\/[^\s)]+|mailto:[^\s)]+|tel:[^\s)]+|\/[^\s)]*)\)|\*\*([^*]+)\*\*|(https?:\/\/[^\s<>)"]+)/g;
+function renderInlineTokens(input: string, allowBold: boolean = true) {
+  const parts: any[] = [];
+  const regex = allowBold
+    ? /`([^`]+)`|\[([^\]]+)\]\((https?:\/\/[^\s)]+|mailto:[^\s)]+|tel:[^\s)]+|\/[^\s)]*)\)|\*\*([^*]+)\*\*|(https?:\/\/[^\s<>)"]+)/g
+    : /`([^`]+)`|\[([^\]]+)\]\((https?:\/\/[^\s)]+|mailto:[^\s)]+|tel:[^\s)]+|\/[^\s)]*)\)()|(https?:\/\/[^\s<>)"]+)/g;
   let lastIndex = 0;
   let match;
 
-  while ((match = regex.exec(clean)) !== null) {
+  while ((match = regex.exec(input)) !== null) {
     if (match.index > lastIndex) {
-      parts.push(clean.substring(lastIndex, match.index));
+      parts.push(input.substring(lastIndex, match.index));
     }
 
     if (match[1]) {
@@ -306,7 +279,7 @@ function renderMarkdownText(text: string) {
     } else if (match[4]) {
       parts.push(
         <strong style={{ fontWeight: "700", color: "#0f172a" }}>
-          {match[4]}
+          {renderInlineTokens(match[4], false)}
         </strong>,
       );
     } else if (match[5]) {
@@ -358,11 +331,42 @@ function renderMarkdownText(text: string) {
     lastIndex = regex.lastIndex;
   }
 
-  if (lastIndex < clean.length) {
-    parts.push(clean.substring(lastIndex));
+  if (lastIndex < input.length) {
+    parts.push(input.substring(lastIndex));
   }
 
   return parts;
+}
+
+function renderMarkdownText(text: string) {
+  if (!text) return null;
+
+  let clean = text
+    .replace(/!\[[^\]]*\]\(data:image\/[^)]+\)/g, "")
+    .replace(/data:image\/[^;]+;base64,[A-Za-z0-9+/=]+/g, "")
+    .replace(/```[a-zA-Z0-9_-]*\n?([\s\S]*?)```/g, "$1")
+    .replace(
+      /\*\*\s*\[([^\]]+)\]\s*\((https?:\/\/[^\s)]+|mailto:[^\s)]+|tel:[^\s)]+|\/[^\s)]*)\)\s*\*\*/g,
+      "[$1]($2)",
+    )
+    .replace(
+      /\[\*\*([^*]+)\*\*\]\s*\((https?:\/\/[^\s)]+|mailto:[^\s)]+|tel:[^\s)]+|\/[^\s)]*)\)/g,
+      "[$1]($2)",
+    )
+    .replace(
+      /\[([^\]]+)\]\s*\((https?:\/\/[^\s)]+|mailto:[^\s)]+|tel:[^\s)]+|\/[^\s)]*)\)/g,
+      "[$1]($2)",
+    )
+    .replace(/^#+\s*/gm, "")
+    .replace(/^[\t ]*\*[\t ]+/gm, "• ")
+    .replace(/\n[\t ]*\*[\t ]+/g, "\n• ")
+    .replace(/(\d+)\.\s+/g, "\n$1. ")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+
+  if (!clean) return null;
+
+  return renderInlineTokens(clean, true);
 }
 
 function TypewriterMessageText({
