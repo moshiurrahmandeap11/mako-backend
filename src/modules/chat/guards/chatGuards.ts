@@ -3,12 +3,12 @@
  */
 
 export function isSimpleGreeting(message: string): boolean {
-  const clean = message.toLowerCase().trim();
+  const clean = message.toLowerCase().trim().replace(/[!?.।,]+$/g, "").trim();
   if (/\b(thanks|thank|thx|dhonnobad|shukriya)\b/i.test(clean)) {
     return false;
   }
   const greetingRegex =
-    /^\s*\b(hi|hello|hey|yo|sup|hola|hi there|hello there|hi bro|hey bro|hello bro|kemon achis|kemon acho|kemon aco|kire|kire bro|ki khobor|good morning|good afternoon|good evening|kemon acis|kemne acho|kemon|assalamu alaikum|salam)\b\s*$/i;
+    /^\s*\b(hi|hello|hey|yo|sup|hola|hi there|hello there|hi bro|hey bro|hello bro|kemon achis|kemon acho|kemon achen|kemon aco|kire|kire bro|ki khobor|good morning|good afternoon|good evening|kemon acis|kemne acho|kemon|assalamu alaikum|salam)\b\s*$/i;
   return (
     greetingRegex.test(clean) ||
     (clean.length <= 15 && /\b(hi|hello|hey|hola|salam)\b/i.test(clean))

@@ -83,6 +83,20 @@ function appendBengaliRuntimeInstruction(
   return `${systemPrompt}\n\nRUNTIME SCRIPT REQUIREMENT: The user wrote in Bengali or Romanized Banglish. Write your ENTIRE response in natural Unicode Bengali script (বাংলা বর্ণমালা)—NEVER reply in Romanized Banglish.`;
 }
 
+function buildGreetingFastPathReply(
+  userMessage: string,
+  preferBengaliScript: boolean,
+): string {
+  const lower = (userMessage || "").toLowerCase();
+  if (/\b(assalamu\s*alaikum|salam)\b/i.test(lower)) {
+    return "ওয়ালাইকুমুস সালাম! কীভাবে সাহায্য করতে পারি? 👋";
+  }
+  if (preferBengaliScript) {
+    return "হ্যালো! কীভাবে সাহায্য করতে পারি? 👋";
+  }
+  return "Hello! How can I help you today? 👋";
+}
+
 async function resolveMerchantIdentity(
   merchantId: string,
   requestDomain?: string,
@@ -119,7 +133,7 @@ async function resolveMerchantIdentity(
 async function getOrCreateConversation(merchantId: string, sessionId: string) {
   let conversation = await prisma.conversation.findFirst({
     where: { merchantId, sessionId },
-    include: { messages: { orderBy: { createdAt: "desc" }, take: 20 } },
+    include: { messages: { orderBy: { createdAt: "desc" }, take: 8 } },
   });
 
   if (!conversation) {
@@ -132,7 +146,7 @@ async function getOrCreateConversation(merchantId: string, sessionId: string) {
       if (err?.code === "P2002") {
         conversation = await prisma.conversation.findFirst({
           where: { merchantId, sessionId },
-          include: { messages: { orderBy: { createdAt: "desc" }, take: 20 } },
+          include: { messages: { orderBy: { createdAt: "desc" }, take: 8 } },
         });
       } else {
         throw err;
@@ -430,6 +444,32 @@ export async function processChatMessage(
     };
   }
 
+  // FAST PATH 2.5: Zero-Token Simple Greeting (<10ms)
+  if (!imageUrl && isSimpleGreeting(userMessage)) {
+    const greetingReply = buildGreetingFastPathReply(
+      userMessage,
+      preferBengaliScript,
+    );
+
+    await prisma.message.create({
+      data: {
+        conversationId: conversation.id,
+        role: "assistant",
+        content: greetingReply,
+        tokensUsed: 0,
+      },
+    });
+
+    return {
+      sessionId,
+      reply: greetingReply,
+      products: [],
+      cartAction: null,
+      thoughts: [],
+      sources: [],
+    };
+  }
+
   // FAST PATH 3: Instant High-Speed FAQ Cache Hit
   const cached = !imageUrl
     ? await getCachedResponse(merchantId, userMessage)
@@ -513,6 +553,7 @@ export async function processChatMessage(
     provider,
     botMode,
     template,
+    hasStoreProducts,
   );
 
   thoughts.push(...llmResult.thoughts);
@@ -685,6 +726,33 @@ export async function processChatMessageStream(
     };
   }
 
+  // Fast-path 2.5: Zero-Token Simple Greeting (<10ms)
+  if (!imageUrl && isSimpleGreeting(userMessage)) {
+    const greetingReply = buildGreetingFastPathReply(
+      userMessage,
+      preferBengaliScript,
+    );
+    onToken(greetingReply);
+
+    await prisma.message.create({
+      data: {
+        conversationId: conversation.id,
+        role: "assistant",
+        content: greetingReply,
+        tokensUsed: 0,
+      },
+    });
+
+    return {
+      sessionId,
+      reply: greetingReply,
+      thoughts: [],
+      cartAction: null,
+      products: [],
+      sources: [],
+    };
+  }
+
   // Fast-path 3: Cached Response
   const cached = !imageUrl
     ? await getCachedResponse(merchantId, userMessage)
@@ -774,6 +842,7 @@ export async function processChatMessageStream(
     provider,
     botMode,
     template,
+    hasStoreProducts,
   );
 
   thoughts.push(...llmResult.thoughts);

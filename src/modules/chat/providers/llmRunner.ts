@@ -39,17 +39,34 @@ const DEFAULT_PROVIDER_ORDER: ProviderName[] = [
 
 const MAX_TOOL_ROUNDS = 3;
 
-const READ_ONLY_TOOLS: LlmToolDefinition[] = [
+const SEARCH_KNOWLEDGE_TOOL: LlmToolDefinition = {
+  name: "search_knowledge",
+  description:
+    "Search website knowledge base, policies, FAQs, services, and portfolio pages.",
+  parameters: {
+    type: "object",
+    properties: {
+      query: { type: "string", description: "Search query." },
+      maxResults: {
+        type: "number",
+        description: "Max number of knowledge chunks (default 5).",
+      },
+    },
+    required: ["query"],
+  },
+};
+
+const STORE_PRODUCT_TOOLS: LlmToolDefinition[] = [
   {
     name: "count_products",
     description:
-      "Count the exact number of products in the merchant store catalog, optionally filtered by stock status or category.",
+      "Count exact number of store catalog products, optionally filtered by stock or category.",
     parameters: {
       type: "object",
       properties: {
         inStockOnly: {
           type: "boolean",
-          description: "If true, count only in-stock products; if false, only out-of-stock.",
+          description: "True for in-stock only; false for out-of-stock.",
         },
         category: {
           type: "string",
@@ -61,7 +78,7 @@ const READ_ONLY_TOOLS: LlmToolDefinition[] = [
   {
     name: "filter_products",
     description:
-      "Filter and sort store products by price range, category, stock availability, or keyword query.",
+      "Filter and sort store products by price, category, stock, or keyword.",
     parameters: {
       type: "object",
       properties: {
@@ -88,13 +105,13 @@ const READ_ONLY_TOOLS: LlmToolDefinition[] = [
   {
     name: "get_product_details",
     description:
-      "Fetch full details, price, stock status, options, and variants for a specific product by ID or title.",
+      "Fetch full details, price, stock, options, and variants for a product by ID or title.",
     parameters: {
       type: "object",
       properties: {
         productIdOrTitle: {
           type: "string",
-          description: "The product ID, externalId, or product title.",
+          description: "Product ID, externalId, or product title.",
         },
       },
       required: ["productIdOrTitle"],
@@ -116,23 +133,18 @@ const READ_ONLY_TOOLS: LlmToolDefinition[] = [
       required: ["query"],
     },
   },
-  {
-    name: "search_knowledge",
-    description:
-      "Search website knowledge base, policies, FAQs, services, and portfolio pages.",
-    parameters: {
-      type: "object",
-      properties: {
-        query: { type: "string", description: "Search query." },
-        maxResults: {
-          type: "number",
-          description: "Max number of knowledge chunks (default 5).",
-        },
-      },
-      required: ["query"],
-    },
-  },
 ];
+
+export const READ_ONLY_TOOLS: LlmToolDefinition[] = [
+  ...STORE_PRODUCT_TOOLS,
+  SEARCH_KNOWLEDGE_TOOL,
+];
+
+export function getToolsForMerchant(
+  hasStoreProducts: boolean,
+): LlmToolDefinition[] {
+  return hasStoreProducts ? READ_ONLY_TOOLS : [SEARCH_KNOWLEDGE_TOOL];
+}
 
 function getProviderOrder(preferredProvider?: string): ProviderName[] {
   const normalized = (preferredProvider || "").trim().toLowerCase();
@@ -403,6 +415,7 @@ async function runProviderToolLoop(
   initialMessages: any[],
   imageUrl: string | undefined,
   onToken?: (token: string) => void,
+  hasStoreProducts: boolean = true,
 ): Promise<{
   content: string;
   tokensUsed: number;
@@ -413,9 +426,10 @@ async function runProviderToolLoop(
   let totalTokens = 0;
   const collectedProducts: any[] = [];
   const collectedSources: LlmSourceItem[] = [];
+  const merchantTools = getToolsForMerchant(hasStoreProducts);
 
   for (let round = 0; round <= MAX_TOOL_ROUNDS; round++) {
-    const allowTools = round < MAX_TOOL_ROUNDS ? READ_ONLY_TOOLS : undefined;
+    const allowTools = round < MAX_TOOL_ROUNDS ? merchantTools : undefined;
     let res: LlmCompletionResult;
 
     if (provider === "openrouter") {
@@ -571,6 +585,7 @@ export async function executeLlmCascade(
   preferredProvider?: string,
   botMode: string = "shopping",
   template?: string,
+  hasStoreProducts: boolean = true,
 ): Promise<LlmExecutionResult> {
   const thoughts: string[] = [];
   let finalReply = "";
@@ -601,6 +616,8 @@ export async function executeLlmCascade(
         systemPromptWithRag,
         fullMessages,
         imageUrl,
+        undefined,
+        hasStoreProducts,
       );
       if (result.content) {
         finalReply = result.content;
@@ -647,6 +664,7 @@ export async function executeLlmCascadeStream(
   preferredProvider?: string,
   botMode: string = "shopping",
   template?: string,
+  hasStoreProducts: boolean = true,
 ): Promise<LlmExecutionResult> {
   const thoughts: string[] = [];
   let finalReply = "";
@@ -678,6 +696,7 @@ export async function executeLlmCascadeStream(
         fullMessages,
         imageUrl,
         onToken,
+        hasStoreProducts,
       );
       if (result.content) {
         finalReply = result.content;
