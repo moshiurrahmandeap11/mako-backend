@@ -970,7 +970,7 @@ export class KeyRotator {
             model: targetModel,
             messages,
             max_completion_tokens: maxTokens,
-            ...(mappedTools ? { tools: mappedTools, tool_choice: "auto" as const } : {}),
+            ...(mappedTools ? { tools: mappedTools, tool_choice: "auto" as const, reasoning_effort: "none" as any } : {}),
           },
           { timeout: 15000 },
         );
@@ -1034,7 +1034,7 @@ export class KeyRotator {
             messages,
             max_completion_tokens: maxTokens,
             stream: true,
-            ...(mappedTools ? { tools: mappedTools, tool_choice: "auto" as const } : {}),
+            ...(mappedTools ? { tools: mappedTools, tool_choice: "auto" as const, reasoning_effort: "none" as any } : {}),
           },
           { timeout: 20000 },
         );
