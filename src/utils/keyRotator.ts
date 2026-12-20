@@ -969,8 +969,7 @@ export class KeyRotator {
           {
             model: targetModel,
             messages,
-            max_tokens: maxTokens,
-            temperature: 0.3,
+            max_completion_tokens: maxTokens,
             ...(mappedTools ? { tools: mappedTools, tool_choice: "auto" as const } : {}),
           },
           { timeout: 15000 },
@@ -1033,8 +1032,7 @@ export class KeyRotator {
           {
             model: targetModel,
             messages,
-            max_tokens: maxTokens,
-            temperature: 0.3,
+            max_completion_tokens: maxTokens,
             stream: true,
             ...(mappedTools ? { tools: mappedTools, tool_choice: "auto" as const } : {}),
           },
