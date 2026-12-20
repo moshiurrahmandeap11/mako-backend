@@ -4,6 +4,7 @@ import {
   LlmToolCall,
   LlmToolDefinition,
 } from "../../../utils/keyRotator";
+import { env } from "../../../config/env";
 import { logger } from "../../../utils/logger";
 import { redactPII } from "../guards/chatGuards";
 import {
@@ -28,9 +29,10 @@ export interface LlmExecutionResult {
   sources: LlmSourceItem[];
 }
 
-type ProviderName = "openrouter" | "gemini" | "groq" | "claude";
+type ProviderName = "openai" | "openrouter" | "gemini" | "groq" | "claude";
 
 const DEFAULT_PROVIDER_ORDER: ProviderName[] = [
+  "openai",
   "gemini",
   "openrouter",
   "groq",
@@ -432,7 +434,22 @@ async function runProviderToolLoop(
     const allowTools = round < MAX_TOOL_ROUNDS ? merchantTools : undefined;
     let res: LlmCompletionResult;
 
-    if (provider === "openrouter") {
+    if (provider === "openai") {
+      res = onToken
+        ? await keyRotator.executeOpenAIStream(
+            env.OPENAI_MODEL,
+            loopMessages,
+            onToken,
+            850,
+            allowTools,
+          )
+        : await keyRotator.executeOpenAICompletion(
+            env.OPENAI_MODEL,
+            loopMessages,
+            850,
+            allowTools,
+          );
+    } else if (provider === "openrouter") {
       res = onToken
         ? await keyRotator.executeOpenRouterStream(
             "meta-llama/llama-3.3-70b-instruct",
@@ -550,6 +567,7 @@ async function runProviderToolLoop(
 }
 
 function hasProviderKeys(provider: ProviderName): boolean {
+  if (provider === "openai") return keyRotator.hasOpenAIKeys();
   if (provider === "openrouter") return keyRotator.hasOpenRouterKeys();
   if (provider === "gemini") return keyRotator.hasGeminiKeys();
   if (provider === "groq") return keyRotator.hasGroqKeys();

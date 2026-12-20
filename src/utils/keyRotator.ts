@@ -50,6 +50,7 @@ function mapOpenAiTools(tools?: LlmToolDefinition[]) {
 }
 
 export class KeyRotator {
+  private openaiClients: { client: OpenAI; key: string }[] = [];
   private groqClients: { client: OpenAI; key: string }[] = [];
   private openRouterClients: { client: OpenAI; key: string }[] = [];
   private geminiClients: { client: OpenAI; key: string }[] = [];
@@ -57,6 +58,7 @@ export class KeyRotator {
 
   private groqIndex = 0;
   private openRouterIndex = 0;
+  private openaiIndex = 0;
   private geminiIndex = 0;
   private anthropicIndex = 0;
 
@@ -65,6 +67,12 @@ export class KeyRotator {
   }
 
   public reloadKeys() {
+    const openaiKeys = env.OPENAI_API_KEYS;
+    this.openaiClients = openaiKeys.map((key) => ({
+      key,
+      client: new OpenAI({ apiKey: key }),
+    }));
+
     const groqKeys = env.GROQ_API_KEYS;
     this.groqClients = groqKeys.map((key) => ({
       key,
@@ -103,7 +111,7 @@ export class KeyRotator {
     }));
 
     logger.info(
-      `[KeyRotator] Initialized API pools — Groq: ${this.groqClients.length}, OpenRouter: ${this.openRouterClients.length}, Gemini: ${this.geminiClients.length}, Anthropic: ${this.anthropicClients.length}`,
+      `[KeyRotator] Initialized API pools — OpenAI: ${this.openaiClients.length}, Groq: ${this.groqClients.length}, OpenRouter: ${this.openRouterClients.length}, Gemini: ${this.geminiClients.length}, Anthropic: ${this.anthropicClients.length}`,
     );
   }
 
@@ -131,6 +139,12 @@ export class KeyRotator {
     });
 
     return {
+      openai: formatPool(
+        this.openaiClients,
+        "OpenAI",
+        env.OPENAI_MODEL,
+        "~250ms TTFB",
+      ),
       groq: formatPool(
         this.groqClients,
         "Groq GPT-OSS 120B",
@@ -927,6 +941,165 @@ export class KeyRotator {
     }
 
     throw new Error("All Anthropic API keys failed");
+  }
+
+
+  /**
+   * Execute OpenAI completion.
+   */
+  public async executeOpenAICompletion(
+    model: string,
+    messages: any[],
+    maxTokens: number = 550,
+    tools?: LlmToolDefinition[],
+  ): Promise<LlmCompletionResult> {
+    if (this.openaiClients.length === 0) {
+      throw new Error("No OpenAI API keys available");
+    }
+
+    const attempts = this.openaiClients.length;
+    for (let i = 0; i < attempts; i++) {
+      const { client } = this.openaiClients[this.openaiIndex];
+      this.openaiIndex = (this.openaiIndex + 1) % this.openaiClients.length;
+
+      try {
+        const targetModel = model || env.OPENAI_MODEL;
+        const mappedTools = mapOpenAiTools(tools);
+        const completion = await client.chat.completions.create(
+          {
+            model: targetModel,
+            messages,
+            max_tokens: maxTokens,
+            temperature: 0.3,
+            ...(mappedTools ? { tools: mappedTools, tool_choice: "auto" as const } : {}),
+          },
+          { timeout: 15000 },
+        );
+
+        const msg = completion.choices[0]?.message;
+        const content = msg?.content || "";
+        const tokensUsed = completion.usage?.total_tokens || 0;
+        const toolCalls: LlmToolCall[] = (msg?.tool_calls || []).map((tc: any) => ({
+          id: tc.id || `openai_${Date.now()}`,
+          name: tc.function?.name || "",
+          arguments: safeParseToolArgs(tc.function?.arguments),
+        }));
+        return {
+          content,
+          tokensUsed,
+          toolCalls: toolCalls.length > 0 ? toolCalls : undefined,
+        };
+      } catch (error: any) {
+        const isRateLimit =
+          error?.status === 429 || error?.message?.includes("429");
+        logger.warn(
+          `[KeyRotator] OpenAI key #${i + 1} failed ${
+            isRateLimit ? "(429 Rate Limit)" : error?.message || ""
+          }. Retrying with next key in pool...`,
+        );
+
+        if (i === attempts - 1) {
+          throw error;
+        }
+      }
+    }
+
+    throw new Error("All OpenAI API keys failed");
+  }
+
+  /**
+   * Execute OpenAI streaming completion.
+   */
+  public async executeOpenAIStream(
+    model: string,
+    messages: any[],
+    onChunk: (chunk: string) => void,
+    maxTokens: number = 550,
+    tools?: LlmToolDefinition[],
+  ): Promise<LlmCompletionResult> {
+    if (this.openaiClients.length === 0) {
+      throw new Error("No OpenAI API keys available");
+    }
+
+    const attempts = this.openaiClients.length;
+    for (let i = 0; i < attempts; i++) {
+      const { client } = this.openaiClients[this.openaiIndex];
+      this.openaiIndex = (this.openaiIndex + 1) % this.openaiClients.length;
+
+      try {
+        const targetModel = model || env.OPENAI_MODEL;
+        const mappedTools = mapOpenAiTools(tools);
+        const stream = await client.chat.completions.create(
+          {
+            model: targetModel,
+            messages,
+            max_tokens: maxTokens,
+            temperature: 0.3,
+            stream: true,
+            ...(mappedTools ? { tools: mappedTools, tool_choice: "auto" as const } : {}),
+          },
+          { timeout: 20000 },
+        );
+
+        let fullContent = "";
+        const toolCallAcc = new Map<number, { id: string; name: string; rawArgs: string }>();
+        for await (const chunk of stream) {
+          const deltaObj = chunk.choices[0]?.delta;
+          const delta = deltaObj?.content || "";
+          if (delta) {
+            fullContent += delta;
+            onChunk(delta);
+          }
+          if (Array.isArray(deltaObj?.tool_calls)) {
+            for (const tc of deltaObj.tool_calls) {
+              const idx = tc.index ?? 0;
+              const existing = toolCallAcc.get(idx) || {
+                id: tc.id || `openai_${idx}_${Date.now()}`,
+                name: "",
+                rawArgs: "",
+              };
+              if (tc.id) existing.id = tc.id;
+              if (tc.function?.name) existing.name += tc.function.name;
+              if (tc.function?.arguments) existing.rawArgs += tc.function.arguments;
+              toolCallAcc.set(idx, existing);
+            }
+          }
+        }
+
+        const toolCalls: LlmToolCall[] = Array.from(toolCallAcc.values())
+          .filter((tc) => tc.name)
+          .map((tc) => ({
+            id: tc.id,
+            name: tc.name,
+            arguments: safeParseToolArgs(tc.rawArgs),
+          }));
+
+        const estimatedTokens = Math.ceil(fullContent.length / 3.6);
+        return {
+          content: fullContent,
+          tokensUsed: estimatedTokens,
+          toolCalls: toolCalls.length > 0 ? toolCalls : undefined,
+        };
+      } catch (error: any) {
+        const isRateLimit =
+          error?.status === 429 || error?.message?.includes("429");
+        logger.warn(
+          `[KeyRotator] OpenAI stream key #${i + 1} failed ${
+            isRateLimit ? "(429 Rate Limit)" : error?.message || ""
+          }. Retrying with next key in pool...`,
+        );
+
+        if (i === attempts - 1) {
+          throw error;
+        }
+      }
+    }
+
+    throw new Error("All OpenAI API keys failed");
+  }
+
+  public hasOpenAIKeys(): boolean {
+    return this.openaiClients.length > 0;
   }
 
   public hasGroqKeys(): boolean {

@@ -16,6 +16,7 @@ export const env = {
     process.env.WIDGET_CDN_URL || "http://localhost:5005/widget.js",
   ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY || "",
   OPENAI_API_KEY: process.env.OPENAI_API_KEY || "",
+  OPENAI_MODEL: process.env.OPENAI_MODEL || "gpt-6-luna",
   OPENROUTER_API_KEY: process.env.OPENROUTER_API_KEY || "",
   GROQ_API_KEY: process.env.GROQ_API_KEY || "",
   GEMINI_API_KEY: process.env.GEMINI_API_KEY || "",
