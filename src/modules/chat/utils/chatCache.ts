@@ -1,8 +1,15 @@
 import { getRedisClient } from "../../../config/redis";
+import { normalizeDomain } from "../../../utils/domain";
 
 /**
  * High-Speed Redis + In-Memory Cache for frequent queries & FAQs (1-hour TTL)
  */
+
+function normalizeCacheDomain(targetDomain?: string): string {
+  if (!targetDomain) return "default";
+  const clean = normalizeDomain(targetDomain).replace(/^www\./, "");
+  return clean || "default";
+}
 
 interface CachedResponse {
   merchantId: string;
@@ -20,6 +27,7 @@ const MAX_CACHE_ENTRIES = 500;
 export async function getCachedResponse(
   merchantId: string,
   userMessage: string,
+  targetDomain?: string,
 ): Promise<CachedResponse | null> {
   const normalizedQuery = (userMessage || "")
     .trim()
@@ -27,7 +35,8 @@ export async function getCachedResponse(
     .replace(/[?!.,]/g, "");
   if (!normalizedQuery) return null;
 
-  const cacheKey = `${merchantId}:${normalizedQuery}`;
+  const domainKey = normalizeCacheDomain(targetDomain);
+  const cacheKey = `${merchantId}:${domainKey}:${normalizedQuery}`;
 
   const redis = getRedisClient();
   if (redis) {
@@ -57,6 +66,7 @@ export function setCachedResponse(
   reply: string,
   thoughts: string[],
   products: any[],
+  targetDomain?: string,
 ): void {
   const normalizedQuery = (userMessage || "")
     .trim()
@@ -64,7 +74,8 @@ export function setCachedResponse(
     .replace(/[?!.,]/g, "");
   if (!normalizedQuery || !reply || reply.length >= 500) return;
 
-  const cacheKey = `${merchantId}:${normalizedQuery}`;
+  const domainKey = normalizeCacheDomain(targetDomain);
+  const cacheKey = `${merchantId}:${domainKey}:${normalizedQuery}`;
   const now = Date.now();
 
   if (queryResponseCache.has(cacheKey)) {

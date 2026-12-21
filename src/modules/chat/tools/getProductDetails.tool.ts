@@ -1,15 +1,24 @@
 import { prisma } from "../../../config/db";
+import { normalizeDomain } from "../../../utils/domain";
 
 export async function getProductDetailsTool(
   merchantId: string,
   productIdOrTitle: string,
+  targetDomain?: string,
 ) {
   const query = (productIdOrTitle || "").trim();
   if (!query) return null;
 
+  const cleanDomain = targetDomain
+    ? normalizeDomain(targetDomain).replace(/^www\./, "")
+    : "";
+
   const product = await prisma.product.findFirst({
     where: {
       merchantId,
+      ...(cleanDomain
+        ? { productUrl: { contains: cleanDomain, mode: "insensitive" } }
+        : {}),
       OR: [
         { id: query },
         { externalId: query },

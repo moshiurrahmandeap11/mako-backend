@@ -475,7 +475,7 @@ export async function processChatMessage(
 
   // FAST PATH 3: Instant High-Speed FAQ Cache Hit
   const cached = !imageUrl
-    ? await getCachedResponse(merchantId, userMessage)
+    ? await getCachedResponse(merchantId, userMessage, effectiveDomain)
     : null;
   if (cached) {
     await prisma.message.create({
@@ -529,8 +529,22 @@ export async function processChatMessage(
   let retrievedProducts = ragResult.retrievedProducts;
   const ragContext = ragResult.ragContext;
 
+  const cleanEffectiveHost = effectiveDomain
+    ? effectiveDomain
+        .replace(/^https?:\/\//i, "")
+        .split("/")[0]
+        .split(":")[0]
+        .replace(/^www\./i, "")
+        .trim()
+    : "";
   const merchantPaidProducts = await prisma.product.count({
-    where: { merchantId, price: { gt: 0 } },
+    where: {
+      merchantId,
+      price: { gt: 0 },
+      ...(cleanEffectiveHost
+        ? { productUrl: { contains: cleanEffectiveHost, mode: "insensitive" } }
+        : {}),
+    },
   });
   const hasStoreProducts =
     retrievedProducts.some((p) => Number(p?.price || 0) > 0) ||
@@ -557,6 +571,7 @@ export async function processChatMessage(
     botMode,
     template,
     hasStoreProducts,
+    effectiveDomain,
   );
 
   thoughts.push(...llmResult.thoughts);
@@ -618,6 +633,7 @@ export async function processChatMessage(
     finalReply,
     thoughts,
     recommendedProducts,
+    effectiveDomain,
   );
 
   const sources: ChatSource[] = [];
@@ -817,8 +833,22 @@ export async function processChatMessageStream(
   let retrievedProducts = ragResult.retrievedProducts;
   const ragContext = ragResult.ragContext;
 
+  const cleanEffectiveHost = effectiveDomain
+    ? effectiveDomain
+        .replace(/^https?:\/\//i, "")
+        .split("/")[0]
+        .split(":")[0]
+        .replace(/^www\./i, "")
+        .trim()
+    : "";
   const merchantPaidProducts = await prisma.product.count({
-    where: { merchantId, price: { gt: 0 } },
+    where: {
+      merchantId,
+      price: { gt: 0 },
+      ...(cleanEffectiveHost
+        ? { productUrl: { contains: cleanEffectiveHost, mode: "insensitive" } }
+        : {}),
+    },
   });
   const hasStoreProducts =
     retrievedProducts.some((p) => Number(p?.price || 0) > 0) ||
@@ -846,6 +876,7 @@ export async function processChatMessageStream(
     botMode,
     template,
     hasStoreProducts,
+    effectiveDomain,
   );
 
   thoughts.push(...llmResult.thoughts);
@@ -907,6 +938,7 @@ export async function processChatMessageStream(
     finalReply,
     thoughts,
     recommendedProducts,
+    effectiveDomain,
   );
 
   const sources: ChatSource[] = [];

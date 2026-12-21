@@ -1,4 +1,12 @@
 import { prisma } from "../../../config/db";
+import { normalizeDomain } from "../../../utils/domain";
+
+function buildDomainUrlFilter(targetDomain?: string) {
+  if (!targetDomain) return null;
+  const clean = normalizeDomain(targetDomain).replace(/^www\./, "");
+  if (!clean) return null;
+  return { contains: clean, mode: "insensitive" as const };
+}
 
 export interface FilterProductsInput {
   query?: string;
@@ -14,8 +22,13 @@ export async function countProductsTool(
   merchantId: string,
   inStockOnly?: boolean,
   category?: string,
+  targetDomain?: string,
 ) {
   const where: any = { merchantId };
+  const domainFilter = buildDomainUrlFilter(targetDomain);
+  if (domainFilter) {
+    where.productUrl = domainFilter;
+  }
   if (inStockOnly === true) {
     where.inStock = true;
   } else if (inStockOnly === false) {
@@ -36,8 +49,13 @@ export async function countProductsTool(
 export async function filterProductsTool(
   merchantId: string,
   filters: FilterProductsInput = {},
+  targetDomain?: string,
 ) {
   const where: any = { merchantId };
+  const domainFilter = buildDomainUrlFilter(targetDomain);
+  if (domainFilter) {
+    where.productUrl = domainFilter;
+  }
 
   if (filters.inStockOnly === true) {
     where.inStock = true;

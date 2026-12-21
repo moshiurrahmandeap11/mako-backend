@@ -302,6 +302,7 @@ async function executeReadOnlyTool(
   call: LlmToolCall,
   collectedProducts: any[],
   collectedSources: LlmSourceItem[],
+  targetDomain?: string,
 ): Promise<string> {
   const args = call.arguments || {};
   try {
@@ -310,21 +311,26 @@ async function executeReadOnlyTool(
         merchantId,
         typeof args.inStockOnly === "boolean" ? args.inStockOnly : undefined,
         typeof args.category === "string" ? args.category : undefined,
+        targetDomain,
       );
       return JSON.stringify(res);
     }
 
     if (call.name === "filter_products") {
-      const items = await filterProductsTool(merchantId, {
-        query: typeof args.query === "string" ? args.query : undefined,
-        minPrice: typeof args.minPrice === "number" ? args.minPrice : undefined,
-        maxPrice: typeof args.maxPrice === "number" ? args.maxPrice : undefined,
-        category: typeof args.category === "string" ? args.category : undefined,
-        inStockOnly:
-          typeof args.inStockOnly === "boolean" ? args.inStockOnly : undefined,
-        sortBy: args.sortBy,
-        limit: typeof args.limit === "number" ? args.limit : 8,
-      });
+      const items = await filterProductsTool(
+        merchantId,
+        {
+          query: typeof args.query === "string" ? args.query : undefined,
+          minPrice: typeof args.minPrice === "number" ? args.minPrice : undefined,
+          maxPrice: typeof args.maxPrice === "number" ? args.maxPrice : undefined,
+          category: typeof args.category === "string" ? args.category : undefined,
+          inStockOnly:
+            typeof args.inStockOnly === "boolean" ? args.inStockOnly : undefined,
+          sortBy: args.sortBy,
+          limit: typeof args.limit === "number" ? args.limit : 8,
+        },
+        targetDomain,
+      );
       for (const p of items) {
         if (!collectedProducts.some((x) => x.id === p.id)) {
           collectedProducts.push(p);
@@ -344,6 +350,7 @@ async function executeReadOnlyTool(
       const product = await getProductDetailsTool(
         merchantId,
         String(args.productIdOrTitle || ""),
+        targetDomain,
       );
       if (product) {
         if (!collectedProducts.some((x) => x.id === product.id)) {
@@ -367,6 +374,7 @@ async function executeReadOnlyTool(
         typeof args.maxResults === "number"
           ? Math.min(Math.max(args.maxResults, 1), 12)
           : 5,
+        targetDomain,
       );
       for (const p of items) {
         if (!collectedProducts.some((x) => x.id === p.id)) {
@@ -390,6 +398,7 @@ async function executeReadOnlyTool(
         typeof args.maxResults === "number"
           ? Math.min(Math.max(args.maxResults, 1), 10)
           : 5,
+        targetDomain,
       );
       for (const c of chunks) {
         if (c.url) {
@@ -418,6 +427,7 @@ async function runProviderToolLoop(
   imageUrl: string | undefined,
   onToken?: (token: string) => void,
   hasStoreProducts: boolean = true,
+  targetDomain?: string,
 ): Promise<{
   content: string;
   tokensUsed: number;
@@ -548,6 +558,7 @@ async function runProviderToolLoop(
         call,
         collectedProducts,
         collectedSources,
+        targetDomain,
       );
       loopMessages.push({
         role: "tool",
@@ -579,8 +590,14 @@ async function runFallbackSearch(
   userMessage: string,
   botMode: string,
   template?: string,
+  targetDomain?: string,
 ): Promise<{ finalReply: string; retrievedProducts: any[] }> {
-  const searchRes = await searchProductsTool(merchantId, userMessage, 5);
+  const searchRes = await searchProductsTool(
+    merchantId,
+    userMessage,
+    5,
+    targetDomain,
+  );
   let finalReply: string;
   if (searchRes.length > 0) {
     finalReply = `Here are some products matching "${userMessage}":`;
@@ -604,6 +621,7 @@ export async function executeLlmCascade(
   botMode: string = "shopping",
   template?: string,
   hasStoreProducts: boolean = true,
+  targetDomain?: string,
 ): Promise<LlmExecutionResult> {
   const thoughts: string[] = [];
   let finalReply = "";
@@ -636,6 +654,7 @@ export async function executeLlmCascade(
         imageUrl,
         undefined,
         hasStoreProducts,
+        targetDomain,
       );
       if (result.content) {
         finalReply = result.content;
@@ -655,6 +674,7 @@ export async function executeLlmCascade(
       userMessage,
       botMode,
       template,
+      targetDomain,
     );
     finalReply = fallback.finalReply;
     retrievedProducts = fallback.retrievedProducts;
@@ -683,6 +703,7 @@ export async function executeLlmCascadeStream(
   botMode: string = "shopping",
   template?: string,
   hasStoreProducts: boolean = true,
+  targetDomain?: string,
 ): Promise<LlmExecutionResult> {
   const thoughts: string[] = [];
   let finalReply = "";
@@ -715,6 +736,7 @@ export async function executeLlmCascadeStream(
         imageUrl,
         onToken,
         hasStoreProducts,
+        targetDomain,
       );
       if (result.content) {
         finalReply = result.content;
@@ -737,6 +759,7 @@ export async function executeLlmCascadeStream(
       userMessage,
       botMode,
       template,
+      targetDomain,
     );
     finalReply = fallback.finalReply;
     retrievedProducts = fallback.retrievedProducts;
