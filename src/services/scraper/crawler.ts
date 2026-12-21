@@ -218,6 +218,10 @@ export async function scrapeWebsite(
         const currentUrlObj = new URL(currentUrlStr);
         if (!(await isSafeUrl(currentUrlObj))) continue;
 
+        if (visitedUrls.size > 1) {
+          await new Promise((resolve) => setTimeout(resolve, 350));
+        }
+
         logger.info(`Scraping page: ${currentUrlStr}`);
         const response = await safeFetch(currentUrlStr, {
           headers: {

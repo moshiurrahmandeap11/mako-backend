@@ -56,6 +56,9 @@ function detectCurrencyFromText(text?: string | null): string | null {
   if (s.includes("₹") || /\bINR\b/i.test(s)) {
     return "INR";
   }
+  if (/\bCHF\b/i.test(s)) {
+    return "CHF";
+  }
   if (s.includes("$") || /\bUSD\b/i.test(s)) {
     return "USD";
   }
@@ -277,6 +280,31 @@ export async function indexPageContent(
     $("h1").first().text().trim() ||
     $('meta[property="og:title"]').attr("content") ||
     new URL(currentUrlStr).pathname;
+
+  // Skip WAF / bot-challenge / rate-limit error pages so they never pollute Products or KnowledgeChunks
+  const bodyTextCompact = $("body").text().replace(/\s+/g, " ").trim();
+  const isErrorOrChallengePage =
+    /^(just a moment\.{0,3}|attention required!\s*\|\s*cloudflare|too many requests|429 too many requests|access denied|403 forbidden|503 service (temporarily )?unavailable)$/i.test(
+      pageTitle,
+    ) ||
+    html.includes("/cdn-cgi/challenge-platform") ||
+    html.includes("cf-browser-verification") ||
+    (bodyTextCompact.length < 1000 &&
+      /(you have sent too many requests|enable javascript and cookies to continue|checking if the site connection is secure|sorry, you have been blocked)/i.test(
+        bodyTextCompact,
+      ));
+
+  if (isErrorOrChallengePage) {
+    logger.warn(
+      `[Scraper] Skipping blocked/rate-limited page (${pageTitle}) at ${currentUrlStr}`,
+    );
+    return {
+      products: [],
+      chunksCount: 0,
+      pageTitle,
+      pageMarkdown: "",
+    };
+  }
 
   const metaDescription =
     $('meta[name="description"]').attr("content") ||
@@ -991,7 +1019,7 @@ export async function indexPageContent(
         link.find("img").attr("src") || link.find("img").attr("data-src");
       const priceText = link
         .text()
-        .match(/(\$|USD|৳|BDT|Tk\.?|€|EUR|£|GBP|₹|INR)\s*([\d,]+(?:\.\d{1,2})?)/i);
+        .match(/(\$|USD|CHF|৳|BDT|Tk\.?|€|EUR|£|GBP|₹|INR)\s*([\d,]+(?:\.\d{1,2})?)/i);
       const price = priceText
         ? parseFloat(priceText[2].replace(/,/g, ""))
         : 0;
