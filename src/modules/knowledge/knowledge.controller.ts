@@ -3,6 +3,7 @@ import { prisma } from "../../config/db";
 import { DashboardAuthRequest } from "../../middleware/authenticateDashboard";
 import {
   addManualKnowledgeChunk,
+  getScrapeStatusAsync,
   scrapeSingleUrl,
   triggerBackgroundCrawl,
 } from "../../services/scraper.service";
@@ -134,6 +135,14 @@ export async function scrapeUrl(req: DashboardAuthRequest, res: Response) {
           error: "Target URL domain is not in your allowed domains",
         });
       }
+    }
+
+    const activeJob = await getScrapeStatusAsync(merchantId);
+    if (activeJob.isScraping) {
+      return res.status(409).json({
+        error:
+          "A full website crawl is already in progress. Please wait for it to finish before indexing a single URL.",
+      });
     }
 
     logger.info(
