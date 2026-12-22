@@ -9,6 +9,8 @@ export function buildSystemPrompt(
   customPrompt?: string,
   template?: string,
   hasStoreProducts: boolean = false,
+  hasOrderLookup: boolean = false,
+  hasCustomActions: boolean = false,
 ): string {
   const yamlConfig = loadAiPromptsYaml(template);
   const defaultPersona =
@@ -83,5 +85,5 @@ Strict Rules:
 13. ${codeGenerationBanRule}
 14. ${tokenEfficiencyRule}
 15. ${langRule}
-16. FORMATTING: ${formatRule} Never use markdown # headers; use **bold** text instead.${hasStoreProducts && cartRule ? `\n17. CART RULE: ${cartRule}` : ""}`.trim();
+16. FORMATTING: ${formatRule} Never use markdown # headers; use **bold** text instead.${hasStoreProducts && cartRule ? `\n17. CART RULE: ${cartRule}` : ""}${hasOrderLookup ? `\n18. ORDER LOOKUP: Use lookup_order_status for order status queries; always verify with customer email or phone before sharing order details.` : ""}${hasCustomActions ? `\n19. CUSTOM ACTIONS: Use custom_action_* tools when the visitor asks for live data they provide.` : ""}`.trim();
 }

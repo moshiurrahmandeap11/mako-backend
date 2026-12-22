@@ -537,18 +537,28 @@ export async function processChatMessage(
         .replace(/^www\./i, "")
         .trim()
     : "";
-  const merchantPaidProducts = await prisma.product.count({
-    where: {
-      merchantId,
-      price: { gt: 0 },
-      ...(cleanEffectiveHost
-        ? { productUrl: { contains: cleanEffectiveHost, mode: "insensitive" } }
-        : {}),
-    },
-  });
+  const [merchantPaidProducts, activeStoresCount, customActions] =
+    await Promise.all([
+      prisma.product.count({
+        where: {
+          merchantId,
+          price: { gt: 0 },
+          ...(cleanEffectiveHost
+            ? { productUrl: { contains: cleanEffectiveHost, mode: "insensitive" } }
+            : {}),
+        },
+      }),
+      prisma.storeIntegration.count({
+        where: { merchantId, isActive: true },
+      }),
+      prisma.customApiAction.findMany({
+        where: { merchantId, isActive: true },
+      }),
+    ]);
   const hasStoreProducts =
     retrievedProducts.some((p) => Number(p?.price || 0) > 0) ||
     merchantPaidProducts > 0;
+  const hasOrderLookup = activeStoresCount > 0;
   const systemPrompt = appendBengaliRuntimeInstruction(
     buildSystemPrompt(
       merchantName,
@@ -556,6 +566,8 @@ export async function processChatMessage(
       customPrompt,
       template,
       hasStoreProducts,
+      hasOrderLookup,
+      customActions.length > 0,
     ),
     preferBengaliScript,
   );
@@ -570,7 +582,7 @@ export async function processChatMessage(
     provider,
     botMode,
     template,
-    hasStoreProducts,
+    { hasStoreProducts, hasOrderLookup, customActions },
     effectiveDomain,
   );
 
@@ -627,14 +639,16 @@ export async function processChatMessage(
     },
   });
 
-  setCachedResponse(
-    merchantId,
-    userMessage,
-    finalReply,
-    thoughts,
-    recommendedProducts,
-    effectiveDomain,
-  );
+  if (!llmResult.usedExternalTool) {
+    setCachedResponse(
+      merchantId,
+      userMessage,
+      finalReply,
+      thoughts,
+      recommendedProducts,
+      effectiveDomain,
+    );
+  }
 
   const sources: ChatSource[] = [];
 
@@ -841,18 +855,28 @@ export async function processChatMessageStream(
         .replace(/^www\./i, "")
         .trim()
     : "";
-  const merchantPaidProducts = await prisma.product.count({
-    where: {
-      merchantId,
-      price: { gt: 0 },
-      ...(cleanEffectiveHost
-        ? { productUrl: { contains: cleanEffectiveHost, mode: "insensitive" } }
-        : {}),
-    },
-  });
+  const [merchantPaidProducts, activeStoresCount, customActions] =
+    await Promise.all([
+      prisma.product.count({
+        where: {
+          merchantId,
+          price: { gt: 0 },
+          ...(cleanEffectiveHost
+            ? { productUrl: { contains: cleanEffectiveHost, mode: "insensitive" } }
+            : {}),
+        },
+      }),
+      prisma.storeIntegration.count({
+        where: { merchantId, isActive: true },
+      }),
+      prisma.customApiAction.findMany({
+        where: { merchantId, isActive: true },
+      }),
+    ]);
   const hasStoreProducts =
     retrievedProducts.some((p) => Number(p?.price || 0) > 0) ||
     merchantPaidProducts > 0;
+  const hasOrderLookup = activeStoresCount > 0;
   const systemPrompt = appendBengaliRuntimeInstruction(
     buildSystemPrompt(
       merchantName,
@@ -860,6 +884,8 @@ export async function processChatMessageStream(
       customPrompt,
       template,
       hasStoreProducts,
+      hasOrderLookup,
+      customActions.length > 0,
     ),
     preferBengaliScript,
   );
@@ -875,7 +901,7 @@ export async function processChatMessageStream(
     provider,
     botMode,
     template,
-    hasStoreProducts,
+    { hasStoreProducts, hasOrderLookup, customActions },
     effectiveDomain,
   );
 
@@ -932,14 +958,16 @@ export async function processChatMessageStream(
     },
   });
 
-  setCachedResponse(
-    merchantId,
-    userMessage,
-    finalReply,
-    thoughts,
-    recommendedProducts,
-    effectiveDomain,
-  );
+  if (!llmResult.usedExternalTool) {
+    setCachedResponse(
+      merchantId,
+      userMessage,
+      finalReply,
+      thoughts,
+      recommendedProducts,
+      effectiveDomain,
+    );
+  }
 
   const sources: ChatSource[] = [];
 

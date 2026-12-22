@@ -36,12 +36,14 @@ model User {
   lastQuotaExceededEmailSentAt DateTime?
 
   // Custom relations
-  apiKeys         ApiKey[]
-  products        Product[]
-  conversations   Conversation[]
-  visitors        Visitor[]
-  widgetConfig    WidgetConfig?
-  knowledgeChunks KnowledgeChunk[]
+  apiKeys           ApiKey[]
+  products          Product[]
+  conversations     Conversation[]
+  visitors          Visitor[]
+  widgetConfig      WidgetConfig?
+  knowledgeChunks   KnowledgeChunk[]
+  storeIntegrations StoreIntegration[]
+  customApiActions  CustomApiAction[]
 
   // Better Auth relations
   sessions      Session[]
@@ -280,4 +282,41 @@ model BlogPost {
   @@index([slug])
   @@index([published])
   @@index([category])
+}
+
+model StoreIntegration {
+  id                   String    @id @default(cuid())
+  merchantId           String
+  merchant             User      @relation(fields: [merchantId], references: [id], onDelete: Cascade)
+  platform             String    // "SHOPIFY" | "WOOCOMMERCE"
+  storeUrl             String
+  encryptedCredentials String    @db.Text
+  isActive             Boolean   @default(true)
+  requireVerification  Boolean   @default(true)
+  lastTestedAt         DateTime?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  @@unique([merchantId, platform])
+  @@index([merchantId])
+}
+
+model CustomApiAction {
+  id               String   @id @default(cuid())
+  merchantId       String
+  merchant         User     @relation(fields: [merchantId], references: [id], onDelete: Cascade)
+  name             String
+  slug             String
+  description      String   @db.Text
+  method           String   @default("GET") // "GET" | "POST"
+  endpointUrl      String
+  encryptedHeaders String?  @db.Text
+  bodyTemplate     String?  @db.Text
+  parameters       Json     @default("[]")
+  isActive         Boolean  @default(true)
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  @@unique([merchantId, slug])
+  @@index([merchantId])
 }

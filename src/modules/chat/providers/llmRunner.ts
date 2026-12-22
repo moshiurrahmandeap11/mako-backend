@@ -14,6 +14,11 @@ import {
 import { getProductDetailsTool } from "../tools/getProductDetails.tool";
 import { searchKnowledgeTool } from "../tools/searchKnowledge.tool";
 import { searchProductsTool } from "../tools/searchProducts.tool";
+import {
+  CustomActionParam,
+  executeCustomApiAction,
+  lookupStoreOrder,
+} from "../../integrations/integrationExecutor";
 
 export interface LlmSourceItem {
   title: string;
@@ -27,6 +32,25 @@ export interface LlmExecutionResult {
   thoughts: string[];
   retrievedProducts: any[];
   sources: LlmSourceItem[];
+  usedExternalTool?: boolean;
+}
+
+export interface CustomActionToolRecord {
+  id: string;
+  name: string;
+  slug: string;
+  description: string;
+  method: string;
+  endpointUrl: string;
+  encryptedHeaders: string | null;
+  bodyTemplate: string | null;
+  parameters: any;
+}
+
+export interface MerchantToolOptions {
+  hasStoreProducts?: boolean;
+  hasOrderLookup?: boolean;
+  customActions?: CustomActionToolRecord[];
 }
 
 type ProviderName = "openai" | "openrouter" | "gemini" | "groq" | "claude";
@@ -137,6 +161,61 @@ const STORE_PRODUCT_TOOLS: LlmToolDefinition[] = [
   },
 ];
 
+const LOOKUP_ORDER_TOOL: LlmToolDefinition = {
+  name: "lookup_order_status",
+  description:
+    "Look up live customer order status, fulfillment, and tracking details from the connected store. Always pass customerEmail or customerPhone if provided.",
+  parameters: {
+    type: "object",
+    properties: {
+      orderNumber: {
+        type: "string",
+        description: "Order number or ID (e.g. '#1042' or '1042').",
+      },
+      customerEmail: {
+        type: "string",
+        description: "Customer email address used for verification.",
+      },
+      customerPhone: {
+        type: "string",
+        description: "Customer phone number used for verification.",
+      },
+    },
+    required: ["orderNumber"],
+  },
+};
+
+function customActionToToolDefinition(
+  action: CustomActionToolRecord,
+): LlmToolDefinition {
+  const paramsList: CustomActionParam[] = Array.isArray(action.parameters)
+    ? action.parameters
+    : [];
+  const properties: Record<string, any> = {};
+  const required: string[] = [];
+
+  for (const p of paramsList) {
+    if (!p?.name) continue;
+    properties[p.name] = {
+      type: p.type === "number" || p.type === "boolean" ? p.type : "string",
+      description: p.description || p.name,
+    };
+    if (p.required) {
+      required.push(p.name);
+    }
+  }
+
+  return {
+    name: `custom_action_${action.slug}`,
+    description: `${action.name}: ${action.description}`,
+    parameters: {
+      type: "object",
+      properties,
+      ...(required.length > 0 ? { required } : {}),
+    },
+  };
+}
+
 export const READ_ONLY_TOOLS: LlmToolDefinition[] = [
   ...STORE_PRODUCT_TOOLS,
   SEARCH_KNOWLEDGE_TOOL,
@@ -144,8 +223,20 @@ export const READ_ONLY_TOOLS: LlmToolDefinition[] = [
 
 export function getToolsForMerchant(
   hasStoreProducts: boolean,
+  hasOrderLookup: boolean = false,
+  customActions: CustomActionToolRecord[] = [],
 ): LlmToolDefinition[] {
-  return hasStoreProducts ? READ_ONLY_TOOLS : [SEARCH_KNOWLEDGE_TOOL];
+  const tools: LlmToolDefinition[] = hasStoreProducts
+    ? [...READ_ONLY_TOOLS]
+    : [SEARCH_KNOWLEDGE_TOOL];
+
+  if (hasOrderLookup) {
+    tools.push(LOOKUP_ORDER_TOOL);
+  }
+  for (const action of customActions) {
+    tools.push(customActionToToolDefinition(action));
+  }
+  return tools;
 }
 
 function getProviderOrder(preferredProvider?: string): ProviderName[] {
@@ -303,9 +394,33 @@ async function executeReadOnlyTool(
   collectedProducts: any[],
   collectedSources: LlmSourceItem[],
   targetDomain?: string,
+  customActions: CustomActionToolRecord[] = [],
+  markExternalToolUsed?: () => void,
 ): Promise<string> {
   const args = call.arguments || {};
   try {
+    if (call.name === "lookup_order_status") {
+      markExternalToolUsed?.();
+      const res = await lookupStoreOrder(
+        merchantId,
+        String(args.orderNumber || ""),
+        typeof args.customerEmail === "string" ? args.customerEmail : undefined,
+        typeof args.customerPhone === "string" ? args.customerPhone : undefined,
+      );
+      return JSON.stringify(res);
+    }
+
+    if (call.name.startsWith("custom_action_")) {
+      markExternalToolUsed?.();
+      const targetSlug = call.name.replace(/^custom_action_/, "");
+      const action = customActions.find((a) => a.slug === targetSlug);
+      if (!action) {
+        return JSON.stringify({ error: `Custom action ${targetSlug} not found` });
+      }
+      const res = await executeCustomApiAction(action, args);
+      return JSON.stringify(res);
+    }
+
     if (call.name === "count_products") {
       const res = await countProductsTool(
         merchantId,
@@ -426,19 +541,26 @@ async function runProviderToolLoop(
   initialMessages: any[],
   imageUrl: string | undefined,
   onToken?: (token: string) => void,
-  hasStoreProducts: boolean = true,
+  toolOptions: MerchantToolOptions = { hasStoreProducts: true },
   targetDomain?: string,
 ): Promise<{
   content: string;
   tokensUsed: number;
   retrievedProducts: any[];
   sources: LlmSourceItem[];
+  usedExternalTool: boolean;
 }> {
   const loopMessages = [...initialMessages];
   let totalTokens = 0;
+  let usedExternalTool = false;
   const collectedProducts: any[] = [];
   const collectedSources: LlmSourceItem[] = [];
-  const merchantTools = getToolsForMerchant(hasStoreProducts);
+  const customActions = toolOptions.customActions || [];
+  const merchantTools = getToolsForMerchant(
+    toolOptions.hasStoreProducts !== false,
+    Boolean(toolOptions.hasOrderLookup),
+    customActions,
+  );
 
   for (let round = 0; round <= MAX_TOOL_ROUNDS; round++) {
     const allowTools = round < MAX_TOOL_ROUNDS ? merchantTools : undefined;
@@ -535,6 +657,7 @@ async function runProviderToolLoop(
         tokensUsed: totalTokens,
         retrievedProducts: collectedProducts,
         sources: collectedSources,
+        usedExternalTool,
       };
     }
 
@@ -559,6 +682,10 @@ async function runProviderToolLoop(
         collectedProducts,
         collectedSources,
         targetDomain,
+        customActions,
+        () => {
+          usedExternalTool = true;
+        },
       );
       loopMessages.push({
         role: "tool",
@@ -574,6 +701,7 @@ async function runProviderToolLoop(
     tokensUsed: totalTokens,
     retrievedProducts: collectedProducts,
     sources: collectedSources,
+    usedExternalTool,
   };
 }
 
@@ -620,7 +748,7 @@ export async function executeLlmCascade(
   preferredProvider?: string,
   botMode: string = "shopping",
   template?: string,
-  hasStoreProducts: boolean = true,
+  toolOptions: MerchantToolOptions = { hasStoreProducts: true },
   targetDomain?: string,
 ): Promise<LlmExecutionResult> {
   const thoughts: string[] = [];
@@ -629,6 +757,7 @@ export async function executeLlmCascade(
   let executionSuccess = false;
   let retrievedProducts: any[] = [];
   let sources: LlmSourceItem[] = [];
+  let usedExternalTool = false;
 
   const providerOrder = getProviderOrder(preferredProvider);
   const messagesParam = constructMessagesParam(
@@ -653,7 +782,7 @@ export async function executeLlmCascade(
         fullMessages,
         imageUrl,
         undefined,
-        hasStoreProducts,
+        toolOptions,
         targetDomain,
       );
       if (result.content) {
@@ -661,6 +790,7 @@ export async function executeLlmCascade(
         estimatedTokens = result.tokensUsed;
         retrievedProducts = result.retrievedProducts;
         sources = result.sources;
+        usedExternalTool = result.usedExternalTool;
         executionSuccess = true;
       }
     } catch (error) {
@@ -686,6 +816,7 @@ export async function executeLlmCascade(
     thoughts,
     retrievedProducts,
     sources,
+    usedExternalTool,
   };
 }
 
@@ -702,7 +833,7 @@ export async function executeLlmCascadeStream(
   preferredProvider?: string,
   botMode: string = "shopping",
   template?: string,
-  hasStoreProducts: boolean = true,
+  toolOptions: MerchantToolOptions = { hasStoreProducts: true },
   targetDomain?: string,
 ): Promise<LlmExecutionResult> {
   const thoughts: string[] = [];
@@ -711,6 +842,7 @@ export async function executeLlmCascadeStream(
   let executionSuccess = false;
   let retrievedProducts: any[] = [];
   let sources: LlmSourceItem[] = [];
+  let usedExternalTool = false;
 
   const providerOrder = getProviderOrder(preferredProvider);
   const messagesParam = constructMessagesParam(
@@ -735,7 +867,7 @@ export async function executeLlmCascadeStream(
         fullMessages,
         imageUrl,
         onToken,
-        hasStoreProducts,
+        toolOptions,
         targetDomain,
       );
       if (result.content) {
@@ -743,6 +875,7 @@ export async function executeLlmCascadeStream(
         estimatedTokens = result.tokensUsed;
         retrievedProducts = result.retrievedProducts;
         sources = result.sources;
+        usedExternalTool = result.usedExternalTool;
         executionSuccess = true;
       }
     } catch (error) {
@@ -772,5 +905,6 @@ export async function executeLlmCascadeStream(
     thoughts,
     retrievedProducts,
     sources,
+    usedExternalTool,
   };
 }
