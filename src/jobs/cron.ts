@@ -26,6 +26,10 @@ export function initCronJobs() {
 
       for (const merchant of merchants) {
         for (const domain of merchant.allowedDomains) {
+          const clean = String(domain || '').trim().toLowerCase();
+          if (!clean || clean === '0.0.0.0' || clean.includes('localhost') || clean.startsWith('127.0.0.1')) {
+            continue;
+          }
           try {
             logger.info(`CRON: Initiating scrape for merchant ${merchant.id} on domain ${domain}`);
             await scrapeWebsite(domain, merchant.id);

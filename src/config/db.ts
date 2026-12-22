@@ -16,54 +16,74 @@ function getNeonSqlEndpoint(connStr: string): string {
   return `https://${parsed.host}/sql`;
 }
 
-// Raw HTTPS query helper for pgvector cosine similarity search
-export function executeRawNeonQuery<T = any>(query: string, params: any[] = []): Promise<T[]> {
-  return new Promise((resolve) => {
-    if (!connectionString) {
-      resolve([]);
-      return;
-    }
+// Raw SQL helper for pgvector cosine similarity search & vector updates
+export async function executeRawNeonQuery<T = any>(query: string, params: any[] = []): Promise<T[]> {
+  if (!connectionString) {
+    return [];
+  }
 
+  let formattedQuery: string;
+  try {
+    // Single-pass parameterization prevents second-order $N injection from param values
+    formattedQuery = query.replace(/\$(\d+)(?:::vector)?\b/g, (match, indexStr) => {
+      const idx = parseInt(indexStr, 10) - 1;
+      if (idx < 0 || idx >= params.length) {
+        return match;
+      }
+      const param = params[idx];
+      if (Array.isArray(param)) {
+        const nums = param.map((n) => {
+          const num = Number(n);
+          if (!Number.isFinite(num)) {
+            throw new Error('Invalid vector element in SQL parameter');
+          }
+          return num;
+        });
+        return `'[${nums.join(',')}]'::vector`;
+      }
+      if (typeof param === 'string') {
+        return `'${param.replace(/'/g, "''")}'`;
+      }
+      if (typeof param === 'number') {
+        if (!Number.isFinite(param)) {
+          throw new Error('Invalid numeric SQL parameter');
+        }
+        return String(param);
+      }
+      if (typeof param === 'boolean') {
+        return param ? 'TRUE' : 'FALSE';
+      }
+      if (param === null || param === undefined) {
+        return 'NULL';
+      }
+      return `'${String(param).replace(/'/g, "''")}'`;
+    });
+  } catch (err: any) {
+    logger.warn('Failed to prepare raw vector SQL query:', err?.message || err);
+    return [];
+  }
+
+  // Use direct Prisma SQL execution for local/standard PostgreSQL (non-Neon HTTP)
+  if (!connectionString.includes('neon.tech')) {
+    try {
+      const trimmed = formattedQuery.trim();
+      if (/^select\b/i.test(trimmed) || /\breturning\b/i.test(trimmed)) {
+        return await prisma.$queryRawUnsafe<T[]>(formattedQuery);
+      }
+      await prisma.$executeRawUnsafe(formattedQuery);
+      return [];
+    } catch (err: any) {
+      logger.warn('PostgreSQL raw vector query failed:', err?.message || err);
+      return [];
+    }
+  }
+
+  return new Promise((resolve) => {
     let endpoint: string;
-    let formattedQuery: string;
     try {
       endpoint = getNeonSqlEndpoint(connectionString);
-      // Single-pass parameterization prevents second-order $N injection from param values
-      formattedQuery = query.replace(/\$(\d+)(?:::vector)?\b/g, (match, indexStr) => {
-        const idx = parseInt(indexStr, 10) - 1;
-        if (idx < 0 || idx >= params.length) {
-          return match;
-        }
-        const param = params[idx];
-        if (Array.isArray(param)) {
-          const nums = param.map((n) => {
-            const num = Number(n);
-            if (!Number.isFinite(num)) {
-              throw new Error('Invalid vector element in SQL parameter');
-            }
-            return num;
-          });
-          return `'[${nums.join(',')}]'::vector`;
-        }
-        if (typeof param === 'string') {
-          return `'${param.replace(/'/g, "''")}'`;
-        }
-        if (typeof param === 'number') {
-          if (!Number.isFinite(param)) {
-            throw new Error('Invalid numeric SQL parameter');
-          }
-          return String(param);
-        }
-        if (typeof param === 'boolean') {
-          return param ? 'TRUE' : 'FALSE';
-        }
-        if (param === null || param === undefined) {
-          return 'NULL';
-        }
-        return `'${String(param).replace(/'/g, "''")}'`;
-      });
     } catch (err: any) {
-      logger.warn('Failed to prepare Neon SQL query:', err?.message || err);
+      logger.warn('Failed to prepare Neon SQL endpoint:', err?.message || err);
       resolve([]);
       return;
     }

@@ -41,7 +41,7 @@ export interface ScrapeOptions {
   maxPages?: number;
 }
 
-const DEFAULT_SCRAPER_MAX_PAGES = 100;
+const DEFAULT_SCRAPER_MAX_PAGES = 250;
 const SOFT_BLOCK_STATUS_CODES = new Set([403, 429, 503]);
 
 function getDefaultMaxPages(): number {
